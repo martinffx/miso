@@ -395,27 +395,11 @@ impl SessionRegistry {
         {
             return Err(OpenError::Io(miso_client::busy_session(id)));
         }
-        // A disconnected Client can abandon a new CLI before it owns any
-        // conversation. Once startup succeeds, finish registration as usual.
-        // A model switch must fail before moving the Client if credentials are
-        // missing. A normal open still offers the transcript and a setup hint.
-        if let Some(model) = &selected
-            && host.providers().table().acp(&model.provider()).is_none()
-        {
-            host.providers()
-                .get(&model.provider())
-                .await
-                .map_err(|e| OpenError::Io(e.to_string()))?;
-        }
-        let default = selected.unwrap_or_else(|| defaults.effective_model());
-        let external = match startup.runtime() {
-            Some(runtime) => matches!(runtime, miso_core::types::SessionRuntime::Acp { .. }),
-            None => host.providers().table().acp(&default.provider()).is_some(),
-        };
-        let (model, driver) = tokio::select! {
-            result = host.providers().runtime(&startup, default) => result.map_err(OpenError::Io)?,
-            () = opening.closed(), if external => return Err(OpenError::Io("ACP open abandoned".into())),
-        };
+        let (model, driver) = host
+            .providers()
+            .runtime(&startup, &defaults, selected, opening)
+            .await
+            .map_err(OpenError::Io)?;
         let settings = CallSettings {
             model,
             reasoning_effort: defaults.effective_reasoning_effort(),

@@ -1,6 +1,6 @@
 //! Choose the Session runtime before looking up native credentials.
 use super::{ActiveProvider, ProviderPool};
-use miso_core::config::{ModelId, ProviderKind, RuntimeKind};
+use miso_core::config::{ConfigState, ModelId, ProviderKind};
 use miso_core::project::ProjectContext;
 use miso_core::providers::SessionDriver;
 use miso_core::types::SessionRuntime;
@@ -12,71 +12,65 @@ impl ProviderPool {
     pub(crate) async fn runtime(
         &self,
         startup: &Startup,
-        default: ModelId,
+        defaults: &ConfigState,
+        selected: Option<ModelId>,
+        opening: tokio::sync::watch::Sender<()>,
     ) -> Result<(ModelId, SessionDriver<Arc<ActiveProvider>>), String> {
         let table = self.table();
-        let model = match startup.runtime() {
-            Some(SessionRuntime::Acp {
-                provider,
-                session_id,
-            }) => {
-                let model = startup
-                    .model()
-                    .cloned()
-                    .unwrap_or_else(|| ModelId::from_legacy(provider.clone(), "default"));
-                let context = startup.context();
-                let client = match table.acp(provider) {
-                    Some(profile) => AcpClient::main(
-                        profile,
-                        context.origin.workspace_root(),
-                        &context.env,
-                        model.model(),
-                        Some(session_id),
-                        delegation(context),
-                    )
-                    .await
-                    .map(|client| Box::new(client) as Box<dyn miso_core::acp::AcpClient>),
-                    None => Err(format!(
-                        "Restore the ACP profile {provider} to reopen this conversation"
-                    )),
-                };
-                return Ok((model, SessionDriver::Acp(client)));
+        let picked = selected.is_some();
+        let model = match (startup.runtime(), startup.model()) {
+            (Some(SessionRuntime::Acp { provider, .. }), stored) => stored
+                .cloned()
+                .unwrap_or_else(|| ModelId::from_legacy(provider.clone(), "default")),
+            (Some(SessionRuntime::Native), Some(stored)) => {
+                resolve_stored_model(stored, defaults.effective_model(), &table)
             }
-            Some(SessionRuntime::Native) => {
-                let model = match startup.model() {
-                    Some(stored) => resolve_stored_model(stored, default, &table),
-                    None => default,
-                };
-                if table.acp(&model.provider()).is_some() {
-                    return Ok((model, SessionDriver::Acp(Err(
-                        "This native Session requires a native model. Open a new Session to use ACP.".into(),
-                    ))));
-                }
-                model
-            }
-            None => default,
+            _ => selected.unwrap_or_else(|| defaults.effective_model()),
         };
-        let driver =
-            match ProviderKind::resolve(&model.provider(), &table).map(ProviderKind::runtime) {
-                Some(RuntimeKind::Acp(profile)) => {
-                    let context = startup.context();
-                    let client = AcpClient::main(
+        let provider = model.provider();
+        let driver = match (startup.runtime(), ProviderKind::resolve(&provider, &table)) {
+            (Some(SessionRuntime::Native), Some(ProviderKind::Acp(_))) => SessionDriver::Acp(Err(
+                "This native Session requires a native model. Open a new Session to use ACP."
+                    .into(),
+            )),
+            (binding, Some(ProviderKind::Acp(profile))) => {
+                let recorded = match binding {
+                    Some(SessionRuntime::Acp { session_id, .. }) => Some(session_id),
+                    _ => None,
+                };
+                let context = startup.context();
+                // A disconnected Client can abandon a CLI launch before registration.
+                let client = tokio::select! {
+                    result = AcpClient::main(
                         &profile,
                         context.origin.workspace_root(),
                         &context.env,
                         model.model(),
-                        None,
+                        recorded,
                         delegation(context),
-                    )
-                    .await?;
-                    SessionDriver::Acp(Ok(Box::new(client)))
+                    ) => result,
+                    () = opening.closed() => return Err("ACP open abandoned".into()),
+                };
+                // A failed reopen still offers the transcript. A failed launch leaves the old seat.
+                match client {
+                    Ok(client) => SessionDriver::Acp(Ok(Box::new(client))),
+                    Err(error) if recorded.is_some() => SessionDriver::Acp(Err(error)),
+                    Err(error) => return Err(error),
                 }
-                _ => SessionDriver::Native(
-                    self.get_or_unavailable(&model.provider())
-                        .await
-                        .map_err(|e| e.to_string())?,
-                ),
-            };
+            }
+            (Some(SessionRuntime::Acp { .. }), _) => SessionDriver::Acp(Err(format!(
+                "Restore the ACP profile {provider} to reopen this conversation"
+            ))),
+            _ => {
+                // An explicit switch needs credentials. A normal open can show a setup hint.
+                let native = if picked {
+                    self.get(&provider).await
+                } else {
+                    self.get_or_unavailable(&provider).await
+                };
+                SessionDriver::Native(native.map_err(|e| e.to_string())?)
+            }
+        };
         Ok((model, driver))
     }
 }

@@ -1,9 +1,7 @@
 //! How Miso reaches a Provider Profile: over an HTTP API from the Provider Table, or by driving a
 //! local agent process.
 
-use super::{
-    AcpProfile, CLAUDE_AGENT_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable, RuntimeKind,
-};
+use super::{AcpProfile, CLAUDE_AGENT_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
 
 /// The models.dev provider `claude-agent` takes its models, context windows and prices from.
 const CLAUDE_AGENT_MODELS_DEV: &str = "anthropic";
@@ -42,13 +40,6 @@ impl ProviderKind {
         profiles.sort_by_key(Self::id);
         profiles.push(Self::ClaudeAgent);
         profiles
-    }
-
-    pub fn runtime(self) -> RuntimeKind {
-        match self {
-            Self::Acp(profile) => RuntimeKind::Acp(profile),
-            Self::Http(_) | Self::ClaudeAgent => RuntimeKind::Native,
-        }
     }
 
     pub fn id(&self) -> ProviderId {

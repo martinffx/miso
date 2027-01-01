@@ -96,7 +96,7 @@ fn acp_profiles_keep_literal_arguments_and_leave_default_to_the_cli() {
             kind.model_names(&config.providers, &ModelNames::default()),
             ["default"]
         );
-        let RuntimeKind::Acp(acp) = kind.runtime() else {
+        let ProviderKind::Acp(acp) = kind else {
             panic!("expected ACP")
         };
         assert_eq!(acp.command(), command);

@@ -124,7 +124,7 @@ MCP `start` takes an agent, description and prompt and returns an agent ID and d
 
 ## Data model
 
-Resolve a Provider Profile to `RuntimeKind::Native` or `RuntimeKind::Acp(AcpProfile)`. The profile holds a command and argument vector. Bind the Session durably to `SessionRuntime::Native` or `SessionRuntime::Acp { provider, session_id }`. The external conversation ID is opaque. Existing logs without a binding load as native. Miso stores transcript items, delegation history and the binding. Credentials stay with the agent.
+Resolve a Provider Profile through `ProviderKind::resolve`. `ProviderKind::Acp` supplies the agent command and argument vector. HTTP and Claude Agent profiles use the native loop. Bind the Session durably to `SessionRuntime::Native` or `SessionRuntime::Acp { provider, session_id }`. The external conversation ID is opaque. Existing logs without a binding load as native. Miso stores transcript items, delegation history and the binding. Credentials stay with the agent.
 
 An established Session keeps its runtime. Native model switching continues as today. Switching models in an ACP Session requires support from the same agent. Changing ACP providers or moving between native and ACP starts a new Session.
 

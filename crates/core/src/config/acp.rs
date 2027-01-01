@@ -63,10 +63,3 @@ impl AcpProfile {
         &self.args
     }
 }
-
-/// Who owns the agent loop for a Session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeKind {
-    Native,
-    Acp(AcpProfile),
-}
