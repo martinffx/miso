@@ -218,3 +218,50 @@ fn find_works_on_loaded_turns_when_the_daemon_cannot_be_reached() {
     assert_eq!(count(&harness), "2/3 partial");
     assert_eq!(current(&harness), "line 20 needle");
 }
+
+#[test]
+fn a_word_that_streams_in_after_an_empty_answer_is_counted_and_shown() {
+    let mut harness = searchable();
+    open(&mut harness);
+    typed(&mut harness, "zebra");
+    wait(&mut harness, PAUSE);
+    let none = found(&harness, "zebra");
+    let id = asked(&harness)[0].0;
+    answer(&mut harness, id, none);
+    assert_eq!(count(&harness), "no matches");
+    key(&mut harness, Key::PageUp);
+
+    harness.model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("fresh zebra", TurnStatus::Streaming));
+    });
+    wait(&mut harness, Duration::ZERO);
+    wait(&mut harness, Duration::ZERO);
+
+    assert_eq!(count(&harness), "1/1", "{}", harness.last_frame());
+    assert!(harness.last_frame().contains("fresh zebra"));
+}
+
+#[test]
+fn a_word_that_arrives_hidden_after_an_empty_answer_is_counted_and_opens_nothing() {
+    let mut harness = quiet_with_read();
+    harness.frame();
+    open(&mut harness);
+    typed(&mut harness, "zebra");
+    wait(&mut harness, PAUSE);
+    let none = found(&harness, "zebra");
+    let id = asked(&harness)[0].0;
+    answer(&mut harness, id, none);
+
+    harness.model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(verbosity::tool_turn("hidden zebra"));
+    });
+    wait(&mut harness, Duration::ZERO);
+    let frame = wait(&mut harness, Duration::ZERO);
+
+    assert_eq!(count(&harness), "1/1", "{frame}");
+    assert!(!frame.contains("hidden zebra"), "{frame}");
+}
