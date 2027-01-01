@@ -5,6 +5,8 @@
 //! The exec proofs run this test binary again in a child role, as a process that stands for the
 //! Daemon or the TUI, and that process execs itself.
 
+#[path = "update/command.rs"]
+mod command;
 #[allow(dead_code, reason = "shared with tests/daemon.rs, which uses the rest")]
 #[path = "daemon/harness.rs"]
 mod harness;

@@ -17,14 +17,14 @@ const INSTALL_WAIT: Duration = Duration::from_secs(90);
 const SEVERAL_LOOKS: Duration = Duration::from_millis(2500);
 
 /// A home with an installed copy of `miso` 0.2.0, and 0.3.0 published.
-struct Published {
-    home: Home,
-    path: PathBuf,
+pub(super) struct Published {
+    pub(super) home: Home,
+    pub(super) path: PathBuf,
     url: String,
 }
 
 impl Published {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let home = Home::new();
         let path = home.scratch().join("miso");
         copy(&home, &path);
@@ -41,7 +41,7 @@ impl Published {
         Self { home, path, url }
     }
 
-    fn command(&self) -> Command {
+    pub(super) fn command(&self) -> Command {
         let mut command = self.home.command_for(&self.path);
         command
             .env("MISO_TEST_BUILD", "0.2.0")
@@ -51,7 +51,7 @@ impl Published {
     }
 
     /// The Daemon, and a Client that only listens for what it is told.
-    fn start(&self) -> (harness::Daemon, Conn) {
+    pub(super) fn start(&self) -> (harness::Daemon, Conn) {
         let daemon = self.home.spawn(self.command());
         let mut watcher = self.home.client();
         let id = watcher.open_new(&self.home);
@@ -80,7 +80,7 @@ impl Published {
     }
 
     /// A Client of the Daemon that serves now.
-    fn reconnect(&self) -> (Conn, Value) {
+    pub(super) fn reconnect(&self) -> (Conn, Value) {
         let mut conn = Conn::connect_when_up(&self.home.socket(), &self.home.diagnostics());
         let hello = conn.hello();
         (conn, hello["version"].clone())
@@ -125,7 +125,7 @@ fn serve(release: &Path) -> String {
     url
 }
 
-fn answer(mut stream: TcpStream, latest: &str, archive: &[u8], checksum: &[u8]) {
+pub(super) fn answer(mut stream: TcpStream, latest: &str, archive: &[u8], checksum: &[u8]) {
     let mut request = BufReader::new(stream.try_clone().expect("clone"));
     let mut first = String::new();
     let _ = request.read_line(&mut first);

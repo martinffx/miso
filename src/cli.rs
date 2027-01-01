@@ -50,6 +50,8 @@ pub enum Command {
     Daemon,
     /// Start, stop, restart or look at the Daemon.
     Control(Control),
+    /// Install the latest release.
+    Update,
     /// List stored Sessions, newest first, without starting the Daemon.
     Sessions {
         all: bool,
@@ -149,6 +151,8 @@ enum Commands {
     Restart,
     /// Show whether the daemon is running. Exits 1 when it is not.
     Status,
+    /// Install the latest release, whatever the `update` setting.
+    Update,
     /// Sign in to a provider, or remove a saved credential.
     #[command(after_help = "claude-agent has no login here: run `claude auth login`.")]
     Auth {
@@ -241,6 +245,7 @@ where
         Some(Commands::Stop) => Command::Control(Control::Stop),
         Some(Commands::Restart) => Command::Control(Control::Restart),
         Some(Commands::Status) => Command::Control(Control::Status),
+        Some(Commands::Update) => Command::Update,
         Some(Commands::Sessions { all }) => Command::Sessions { all },
         Some(Commands::Acp) => Command::Acp,
         Some(Commands::DelegationRelay { socket }) => Command::DelegationRelay(socket),

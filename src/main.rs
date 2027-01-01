@@ -87,6 +87,8 @@ enum Plan {
     },
     /// `miso start`, `stop`, `restart` or `status`.
     Control(Control),
+    /// `miso update`, which works with an invalid config, to install a release that fixes it.
+    Update,
     Launch(Launch),
 }
 
@@ -97,6 +99,7 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
             | miso::cli::Command::AuthOpenRouter
             | miso::cli::Command::AuthLogout(_)
             | miso::cli::Command::Sessions { .. }
+            | miso::cli::Command::Update
             | miso::cli::Command::Control(Control::Stop | Control::Status)
     )
 }
@@ -322,6 +325,7 @@ fn run() -> std::io::Result<()> {
         miso::cli::Command::Acp => Plan::Launch(Launch::Acp),
         miso::cli::Command::DelegationRelay(socket) => return miso_tools::relay_delegation(socket),
         miso::cli::Command::Control(control) => Plan::Control(*control),
+        miso::cli::Command::Update => Plan::Update,
         miso::cli::Command::Sessions { all } => Plan::Sessions { all: *all },
         miso::cli::Command::AuthOpenAi => Plan::Auth(AuthCommand::OpenAi),
         miso::cli::Command::AuthOpenRouter => Plan::Auth(AuthCommand::OpenRouter),
@@ -371,6 +375,11 @@ fn run() -> std::io::Result<()> {
             std::process::exit(code)
         }
         Plan::Sessions { all } => return miso::sessions::run(all),
+        Plan::Update => {
+            let code = miso::update::run(&build, releases())?;
+            flush_tracing();
+            std::process::exit(code)
+        }
         Plan::Launch(launch) => launch,
     };
 
