@@ -3,8 +3,8 @@
 //! `acp` tests send both to a thread. A child's Feed is followed from its first line once the root
 //! announces it.
 
-use super::harness::LoopHarness;
 use super::harness::turns::CompletingChild;
+use super::harness::{LoopHarness, RootOptions};
 use crate::command::Command;
 use futures::FutureExt;
 use miso_client::{Snapshot, Update};
@@ -61,6 +61,12 @@ pub enum Scenario {
     /// A call to a tool, held before it ends until `release`, then the reply to a second prompt
     /// that was queued meanwhile: steering interrupts the first turn.
     Steered,
+    /// In Plan Mode with a terminal attached: a draft and the request to approve it, then a reply
+    /// to the decision.
+    Plan,
+    /// As `Plan`, with the request held until `release`: a message queued by then withholds the
+    /// review, and the call that follows asks again.
+    PlanHeld,
 }
 
 /// One provider call: events, then the gate if there is one, then the rest.
@@ -118,6 +124,38 @@ fn tool_call(item: &str, name: &str, arguments: &str) -> Vec<ProviderEvent> {
             arguments: arguments.into(),
         },
     ]
+}
+
+/// A call that drafts a plan, then asks for its approval once past `gate`.
+fn drafting(gate: Option<Arc<Notify>>) -> Call {
+    let mut after = approval_request("request-item");
+    after.push(done());
+    Call {
+        before: tool_call(
+            "write-item",
+            "plan",
+            r#"{"action":"write","topic":"test","markdown":"the plan"}"#,
+        ),
+        gate,
+        after,
+    }
+}
+
+fn approval_request(item: &str) -> Vec<ProviderEvent> {
+    tool_call(item, "plan", r#"{"action":"request_approval"}"#)
+}
+
+/// The `plan` tool of a Workspace at `root`.
+fn plan_tool(root: &std::path::Path) -> Arc<dyn Tool> {
+    miso_tools::workspace_tools(
+        root.to_owned(),
+        "/bin/sh".into(),
+        &Default::default(),
+        Default::default(),
+    )
+    .expect("the workspace tools build")
+    .lookup("plan", &serde_json::json!({"action": "read"}), "plan")
+    .expect("plan is one of them")
 }
 
 fn done() -> ProviderEvent {
@@ -180,12 +218,22 @@ pub struct LoopFeed {
     queued: VecDeque<(Uuid, Update)>,
     /// The root's Feed closed and `Closed` was sent.
     closed: bool,
+    /// The HOME that holds a plan scenario's drafts, and the terminal that can review them.
+    plans: Option<(tempfile::TempDir, Arc<()>)>,
 }
 
 impl LoopFeed {
     pub fn start(scenario: Scenario) -> Self {
         let gate = Arc::new(Notify::new());
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
+        let mut plans = None;
+        let mut options = RootOptions::default();
+        if matches!(scenario, Scenario::Plan | Scenario::PlanHeld) {
+            let home = tempfile::tempdir().expect("a temporary HOME");
+            tools.push(plan_tool(home.path()));
+            options.env = miso_core::project::ClientEnv::from_vars([("HOME", home.path())]);
+            plans = Some((home, Arc::new(())));
+        }
         let calls = match scenario {
             Scenario::Plain => vec![reply("hello")],
             Scenario::Tool => {
@@ -343,9 +391,23 @@ impl LoopFeed {
                     reply("steered"),
                 ]
             }
+            Scenario::Plan => vec![drafting(None), reply("after the decision")],
+            Scenario::PlanHeld => vec![
+                drafting(Some(gate.clone())),
+                Call {
+                    before: approval_request("again-item"),
+                    gate: None,
+                    after: vec![done()],
+                },
+                reply("after the decision"),
+            ],
         };
         let provider = Scripted(Mutex::new(calls.into()));
-        let harness = LoopHarness::root(provider, Arc::new(CompletingChild), tools);
+        let harness =
+            LoopHarness::root_with_options(provider, Arc::new(CompletingChild), tools, options);
+        if let Some((_, terminal)) = &plans {
+            harness.send_command(Command::PlanReviews(Arc::downgrade(terminal)));
+        }
         let root = harness
             .feed
             .attach(None)
@@ -374,7 +436,32 @@ impl LoopFeed {
             children: Vec::new(),
             queued: VecDeque::new(),
             closed: false,
+            plans,
         }
+    }
+
+    /// Sends the terminal's Approve with a clean context of review `review_id`, and accepts the
+    /// build as the Code Session would.
+    pub fn build_fresh(&self, review_id: Uuid) {
+        assert!(self.plans.is_some(), "a plan scenario");
+        let (reply, _) = ReplySender::channel();
+        let (destination, mut builds) = tokio::sync::mpsc::channel::<(_, ReplySender)>(1);
+        self.harness.send_command(Command::BuildFresh {
+            request_id: Uuid::new_v4(),
+            session_id: self.harness.id,
+            review_id,
+            reply,
+            destination,
+            note: None,
+        });
+        tokio::spawn(async move {
+            if let Some((_, accepted)) = builds.recv().await {
+                accepted.send(Reply::Accepted {
+                    seqs: 1..=1,
+                    outcome: None,
+                });
+            }
+        });
     }
 
     /// The root as of the start, as a Client attaching then would be sent it.

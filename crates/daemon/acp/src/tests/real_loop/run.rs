@@ -155,6 +155,11 @@ impl Run {
         drop(self.feed.request(Uuid::new_v4(), action));
     }
 
+    /// A terminal approves the plan of review `review_id` into a clean context.
+    pub(super) fn build_fresh(&self, review_id: Uuid) {
+        self.feed.build_fresh(review_id);
+    }
+
     /// Waits for the next call of the thread and forwards it.
     async fn forward_next(&mut self) {
         let call = tokio::task::block_in_place(|| self.calls.recv_timeout(WAIT))

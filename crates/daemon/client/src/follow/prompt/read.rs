@@ -46,16 +46,17 @@ pub(super) fn taken_up(status: UserTurnStatus) -> bool {
     matches!(status, UserTurnStatus::Submitting | UserTurnStatus::Done)
 }
 
-/// Whether a call that waited for the user in `before` (an approval, or the questions) is settled
-/// in `after` by a decision or an answer (Completed, Denied or Failed). That is steering, which
-/// ends the turn at a tool boundary. A Cancel, by any Client, withdraws what waits instead, as
-/// Cancelled or Interrupted.
+/// Whether a call that waited for the user in `before` (an approval, the questions or a Plan
+/// Review) is settled in `after` by a decision or an answer (Completed, Denied or Failed). That is
+/// steering, which ends the turn at a tool boundary. A Cancel by any Client, and a Dismissed
+/// review, withdraw what waits instead, as Cancelled or Interrupted.
 pub(super) fn decided_between(before: &Session, after: &Session) -> bool {
     let waiting = before
         .gated_calls()
         .into_iter()
         .map(ToolItem::id)
-        .chain(before.asked_questions().into_iter().map(|(id, _)| id));
+        .chain(before.asked_questions().into_iter().map(|(id, _)| id))
+        .chain(before.plan_review().map(|review| review.tool_item_id));
     waiting.into_iter().any(|id| {
         after.tool_item_status(id).is_some_and(|status| {
             matches!(
