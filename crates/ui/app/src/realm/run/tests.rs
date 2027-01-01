@@ -73,6 +73,7 @@ mod status_bar;
 mod todo_checklist;
 mod trust_prompt;
 mod turn_progress;
+mod update_prompt;
 mod usage_context;
 mod verbose_mode;
 mod view_render;

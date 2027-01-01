@@ -188,6 +188,8 @@ impl<T: MisoTerminal> Runtime<T> {
         if let Some(reloaded) = reloaded {
             self.apply_reload(reloaded);
         }
+        // Before the notices: a release the prompt asks about takes its notice with it.
+        steps::update_prompt(&self.agent, &self.ui);
         let notice = self.agent.borrow_mut().take_notice();
         if let Some(notice) = notice {
             write_notice(&self.agent, &self.ui, notice);

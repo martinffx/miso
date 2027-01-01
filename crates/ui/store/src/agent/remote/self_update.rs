@@ -3,6 +3,7 @@
 
 use super::{Remote, SelfUpdateParams, SelfUpdateStatus, TurnSummary};
 use miso_client::{ClientCall, RpcError, ServerError};
+use miso_core::config::SelfUpdateSetting;
 use miso_core::protocol::RequestId;
 use semver::Version;
 use std::collections::HashSet;
@@ -35,12 +36,15 @@ pub(super) struct SelfUpdates {
     asked: Option<RequestId>,
     /// The versions whose failed install was shown.
     failed: HashSet<Version>,
+    /// The release to ask about, waiting for the next frame.
+    offer: Option<Version>,
 }
 
 impl SelfUpdates {
     /// The Daemon stopped: where it stood is not known any more.
     pub(super) fn forget(&mut self) {
         self.latest = None;
+        self.offer = None;
     }
 
     fn keep(&mut self, status: SelfUpdateStatus, heard: Heard) {
@@ -52,9 +56,7 @@ impl SelfUpdates {
     fn notice(&mut self, status: &SelfUpdateStatus) -> Option<TurnSummary> {
         let notice = match status {
             SelfUpdateStatus::Current | SelfUpdateStatus::Installing { .. } => return None,
-            SelfUpdateStatus::Available { version } => {
-                format!("miso {version} is available · /update")
-            }
+            SelfUpdateStatus::Available { version } => available(version),
             SelfUpdateStatus::Installed { version } => format!(
                 "miso {version} is installed and starts when no command is running \
                  · /restart to switch now"
@@ -68,6 +70,10 @@ impl SelfUpdates {
         };
         Some(TurnSummary::Notice(notice))
     }
+}
+
+fn available(version: &Version) -> String {
+    format!("miso {version} is available · /update")
 }
 
 impl Remote {
@@ -90,8 +96,19 @@ impl Remote {
         true
     }
 
+    /// The release to ask about, once. Its notice, if still waiting, goes: the prompt says it.
+    pub(in crate::agent) fn take_update_offer(&mut self) -> Option<Version> {
+        let version = self.self_update.offer.take()?;
+        if self.notice == Some(TurnSummary::Notice(available(&version))) {
+            self.notice = None;
+        }
+        Some(version)
+    }
+
     /// The `update/status` notification.
     pub(super) fn self_update_told(&mut self, status: SelfUpdateStatus) {
+        let asks = (self.session().live().config())
+            .is_some_and(|config| config.saved.update == SelfUpdateSetting::Ask);
         let updates = &mut self.self_update;
         if updates.latest.as_ref().is_some_and(|l| l.status == status) {
             return;
@@ -101,6 +118,13 @@ impl Remote {
         } else {
             Heard::AtLaunch
         };
+        // Only what was there at launch asks by itself: nothing takes the keyboard later.
+        if let SelfUpdateStatus::Available { version } = &status
+            && heard == Heard::AtLaunch
+            && asks
+        {
+            updates.offer = Some(version.clone());
+        }
         let notice = updates.notice(&status);
         updates.keep(status, heard);
         if let Some(notice) = notice {
@@ -121,6 +145,10 @@ impl Remote {
         }
         if let SelfUpdateStatus::Failed { version, .. } = &status {
             self.self_update.failed.remove(version);
+        }
+        // Here, not on a change of status: a second `/update` asks again about the same release.
+        if let SelfUpdateStatus::Available { version } = &status {
+            self.self_update.offer = Some(version.clone());
         }
         let notice = self.self_update.notice(&status).unwrap_or_else(|| {
             TurnSummary::Notice(match &status {

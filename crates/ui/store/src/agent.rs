@@ -412,6 +412,11 @@ impl AgentStore {
         self.remote.self_update()
     }
 
+    /// The release to ask the user about, once: the one at launch with `ask`, or `/update`'s.
+    pub fn take_update_offer(&mut self) -> Option<semver::Version> {
+        self.remote.take_update_offer()
+    }
+
     /// Asks the Daemon to check for, install or skip a release. False when nothing was sent.
     pub fn send_self_update(&mut self, params: remote::SelfUpdateParams) -> bool {
         self.remote.send_self_update(params)

@@ -18,6 +18,7 @@ use miso_core::protocol::{
 use miso_core::types::Session;
 use miso_core::types::event::Rejection;
 use miso_ui_store::agent::SubmissionSource;
+use miso_ui_store::agent::remote::SelfUpdateStatus;
 use miso_ui_store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, PromptFailure, Settled, WaitingKind, is_awaiting,
     prompt_head, waiting_kind,
@@ -26,7 +27,7 @@ use miso_ui_store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
 };
-use miso_ui_store::ui::{PickerRequest, UiAction, config_open, trust_awaited};
+use miso_ui_store::ui::{PickerRequest, UiAction, config_open, trust_awaited, update_offered};
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -324,6 +325,25 @@ pub(super) fn shown_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> 
         collapse_checklist(ui);
     }
     true
+}
+
+/// The Update Prompt step: opens it for the release the store offers, and closes it once the
+/// Self-Update has moved on, as after another Miso's answer. A stop forgets the status, so the
+/// prompt is kept, hidden, until the Daemon says again.
+pub(super) fn update_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+    let offer = agent.borrow_mut().take_update_offer();
+    if let Some(version) = offer {
+        ui.borrow_mut().dispatch(UiAction::OpenUpdate(version));
+    }
+    let Some(version) = ui.borrow().select(update_offered) else {
+        return;
+    };
+    let asked_about = SelfUpdateStatus::Available { version };
+    let moved_on =
+        (agent.borrow().self_update()).is_some_and(|update| update.status != asked_about);
+    if moved_on {
+        ui.borrow_mut().dispatch(UiAction::CloseUpdate);
+    }
 }
 
 /// The Trust Prompt step: once the published config shows the answer awaited, closes the prompt
