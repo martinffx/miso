@@ -35,4 +35,4 @@ When the base moved (for example, an earlier PR on the branch merged), rebase on
 - Start at 0.1.0. During 0.x, `scripts/release.sh` bumps the minor for breaking changes and `feat`, and the patch for everything else. Ship 1.0.0 by explicit decision. From then on, breaking changes bump the major.
 - `.github/workflows/release.yml` runs on each push to `main`: it builds `aarch64`/`x86_64` macOS and Linux musl with the version stamped into `Cargo.toml`/`Cargo.lock`, then replaces the one draft GitHub Release with the binaries, checksums, `miso-installer.sh` (`scripts/install.sh`) and notes from the commit messages. Publishing the draft creates the `vX.Y.Z` tag. It needs only `GITHUB_TOKEN`.
 - Distribution is GitHub Releases and `cargo install --git`; there is no crates.io publish. Older session files are not migrated.
-- You do not hand-edit versions; get the commit type right and publish the draft.
+- Do not hand-edit versions, with one exception: a change that raises `MIN_SUPPORTED` raises the committed version to the same number (ADR-0006). Otherwise get the commit type right and publish the draft.

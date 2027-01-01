@@ -513,8 +513,7 @@ Session before sending it again.
 ### Running with or without a daemon
 
 `-p` uses a running daemon and its environment for `MISO_MODEL` and API keys.
-If an older daemon refuses piped text, run `/restart` in the TUI and try
-again. If Miso loses the connection, it exits without resending the prompt.
+If Miso loses the connection, it exits without resending the prompt.
 
 Killing `-p` outright leaves the daemon working. With no daemon, Miso uses the
 current shell's environment and runs the Session in the same process. It leaves
@@ -594,8 +593,6 @@ Known limits:
 - `/clear`, `/quit`, `/model`, `/config`, `/plan` and the other terminal-only commands are
   refused with a message. `!command` is sent as ordinary text.
 - Without `close`, each opened thread keeps its daemon connection until the editor exits.
-- An older daemon answers the session list with "method not found": run `/restart` in
-  the terminal to update it.
 - An editor without forms leaves a question from another Client's turn for a Client that
   shows it; until then a prompt sent meanwhile waits behind it, and Stop clears it.
 - Rare gaps during a reconnect can end a prompt early or show it as another Client's.
