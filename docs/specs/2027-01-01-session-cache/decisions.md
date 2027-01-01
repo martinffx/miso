@@ -57,3 +57,9 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Answer:** Round 2 found one blocking issue: the exit summary test no longer proved that running Subagents are counted. It is fixed and tested, with the small findings beside it, and under the cap on rounds not reviewed again. One finding is left: if the Daemon refuses a load in the moment before that Subagent's end arrives, `miso -p` fails a run that would have finished.
 - **Why:** That needs a refused answer (over 64 MiB or a failed read) within milliseconds of the end, and T15 removes the reply.
 - **Source:** `fix/resume-large-sessions`, review round 2.
+
+## PR 1: the secret scan matched a line of code
+
+- **Answer:** Published. The scan before publication matched one line in two commits, `let token = self.next_token;` in `server/follow.rs`, where `token` was a `u64` counter that a later commit renames to `generation`. A hit blocks publication; this one was shown not to be a secret, and history could not be rewritten to remove it.
+- **Why:** A scan of every unpublished commit, message, tree and blob, and of the merge against both parents, found no other match.
+- **Source:** `fix/resume-large-sessions`, before the first push.
