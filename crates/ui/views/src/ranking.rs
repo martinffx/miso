@@ -5,8 +5,9 @@
 //! `/`, `.`, `:`, space), or a lowercase letter followed by an uppercase one.
 
 use std::cmp::Ordering;
+use std::ops::Range;
 
-use nucleo_matcher::chars::{normalize, to_lower_case};
+use nucleo_matcher::chars::{graphemes, normalize, to_lower_case};
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
@@ -32,9 +33,7 @@ pub(crate) fn rank<'a>(
     let query = query.trim();
     let whole = Word::new(query);
     let words: Vec<Word> = query.split_whitespace().map(Word::new).collect();
-    // Changes match quality only: `/` is the one delimiter (by default `,:;|` are too), and neither
-    // the start of a name nor a letter after a space scores above one after a `/`.
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut matcher = matcher();
     let mut buf = Vec::new();
 
     let mut matches: Vec<Match> = rows
@@ -71,6 +70,79 @@ pub(crate) fn rank<'a>(
             .then_with(|| tie_break(a.index, b.index))
     });
     matches.into_iter().map(|found| found.index).collect()
+}
+
+/// The parts of `name` that `query` matched, as whole graphemes in byte ranges, in order and
+/// apart. A word the name contains is where it starts a word, if it does anywhere; one with gaps is
+/// where the matcher finds it.
+pub(crate) fn matched(query: &str, name: &str) -> Vec<Range<usize>> {
+    let mut buf = Vec::new();
+    let text = Utf32Str::new(name, &mut buf);
+    let mut matcher = matcher();
+    let mut found = Vec::new();
+    for word in query.split_whitespace().map(Word::new) {
+        let starts = || (0..text.len()).filter(|&start| word.is_at(text, start));
+        match starts()
+            .find(|&start| starts_word(text, start))
+            .or_else(|| starts().next())
+        {
+            Some(start) => found.extend((start..start + word.len()).map(|at| at as u32)),
+            None => {
+                word.atom.indices(text, &mut matcher, &mut found);
+            }
+        }
+    }
+    byte_ranges(name, text, found)
+}
+
+/// The matcher's positions in `text`, which was made from `name`, as byte ranges of `name`.
+fn byte_ranges(name: &str, text: Utf32Str<'_>, mut positions: Vec<u32>) -> Vec<Range<usize>> {
+    positions.sort_unstable();
+    positions.dedup();
+    let clusters = if name.is_ascii() {
+        Vec::new()
+    } else {
+        clusters(name)
+    };
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for at in positions.into_iter().map(|at| at as usize) {
+        let cluster = match text {
+            _ if clusters.is_empty() => Some(at..at + 1),
+            // The matcher counts bytes, not graphemes, when each grapheme starts in ASCII.
+            Utf32Str::Ascii(_) => clusters.iter().find(|range| range.contains(&at)).cloned(),
+            Utf32Str::Unicode(_) => clusters.get(at).cloned(),
+        };
+        let Some(range) = cluster else {
+            continue;
+        };
+        match ranges.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => ranges.push(range),
+        }
+    }
+    ranges
+}
+
+/// The byte range of each grapheme of `name`, split as the matcher splits it.
+fn clusters(name: &str) -> Vec<Range<usize>> {
+    let mut clusters: Vec<Range<usize>> = Vec::new();
+    for (start, letter) in name.char_indices() {
+        let end = start + letter.len_utf8();
+        // Whether a break falls before a letter depends on nothing after it.
+        match clusters.last_mut() {
+            Some(last) if graphemes(&name[..end]).count() == graphemes(&name[..start]).count() => {
+                last.end = end;
+            }
+            _ => clusters.push(start..end),
+        }
+    }
+    clusters
+}
+
+fn matcher() -> Matcher {
+    // Changes match quality only: `/` is the one delimiter (by default `,:;|` are too), and neither
+    // the start of a name nor a letter after a space scores above one after a `/`.
+    Matcher::new(Config::DEFAULT.match_paths())
 }
 
 struct Match {

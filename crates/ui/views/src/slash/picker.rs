@@ -1,4 +1,5 @@
 use miso_ui_store::ui::PickerKind;
+use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PickerItem {
@@ -6,6 +7,8 @@ pub(crate) struct PickerItem {
     pub label: String,
     pub description: String,
     pub current: bool,
+    /// The parts of `label` the query matched, as byte ranges in order.
+    pub(crate) marks: Vec<Range<usize>>,
     pub(crate) agent_badge: Option<(String, Option<miso_core::types::AgentColor>)>,
 }
 
@@ -20,6 +23,7 @@ impl PickerItem {
             label: label.into(),
             description: description.into(),
             current: false,
+            marks: Vec::new(),
             agent_badge: None,
         }
     }

@@ -187,6 +187,7 @@ impl Fixture {
 
 mod commands;
 mod files;
+mod highlight;
 mod modal;
 mod models;
 mod picks;
