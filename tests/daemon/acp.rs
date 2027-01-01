@@ -1,6 +1,6 @@
 //! `miso acp` as the real binary, driven over its stdin and stdout like an editor would.
 
-use super::harness::{Home, WAIT, eventually};
+use super::harness::{Home, StopDaemon, WAIT, eventually};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
@@ -312,4 +312,162 @@ fn a_session_created_over_acp_is_listed_and_loaded_by_another_editor() {
             .all(|message| message["params"]["sessionId"] == session),
         "{replay:?}"
     );
+}
+
+const FAKE_CLAUDE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/provider/claude/src/claude_agent/fake_claude/bin"
+);
+
+/// `miso` on the scripted `claude`, which gives `answer` to its first turn.
+fn on_claude(home: &Home, answer: &str) -> std::process::Command {
+    let event = |event: Value| json!({ "type": "stream_event", "event": event });
+    let lines = [
+        event(json!({ "type": "message_start", "message": { "usage": {} } })),
+        event(json!({ "type": "content_block_start", "index": 0,
+            "content_block": { "type": "text" } })),
+        event(json!({ "type": "content_block_delta", "index": 0,
+            "delta": { "type": "text_delta", "text": answer } })),
+        event(json!({ "type": "content_block_stop", "index": 0 })),
+        event(json!({ "type": "message_stop" })),
+        json!({ "type": "result", "is_error": false }),
+    ];
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(home.scratch().join("reply-1"), lines).expect("queue a reply");
+    let mut command = home.miso_command();
+    command
+        .env("MISO_MODEL", "claude-agent/haiku")
+        .env("PATH", format!("{FAKE_CLAUDE}:/usr/bin:/bin"))
+        .env("FAKE_DIR", home.scratch());
+    command
+}
+
+#[test]
+fn a_thread_with_no_turns_survives_a_daemon_restart_under_its_id() {
+    let home = Home::new();
+    let command = on_claude(&home, "forty-two");
+    let daemon = home.spawn(on_claude(&home, "forty-two"));
+    drop(home.client());
+    let _launched = StopDaemon(&home);
+    let mut editor = Acp::spawn(command);
+    editor.start();
+    let (_, created) = editor.ask(
+        2,
+        "session/new",
+        json!({ "cwd": home.workspace, "mcpServers": [] }),
+    );
+    let session = created["result"]["sessionId"].clone();
+    assert!(session.is_string(), "{created}");
+    // Another model of the provider the Session is on, so that the scripted `claude` answers.
+    let mut seen = Vec::new();
+    for (id, option, value) in [(3, "mode", "plan"), (4, "model", "claude-agent/sonnet")] {
+        let (before, answer) = editor.ask(
+            id,
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": option, "value": value }),
+        );
+        assert!(answer["error"].is_null(), "{answer}");
+        seen.extend(before);
+    }
+    // A Model picked before the first turn reaches the thread after the reply, and the Daemon
+    // must not go before the thread has it.
+    let sonnet = |message: &Value| {
+        message["params"]["update"]["sessionUpdate"] == json!("config_option_update")
+            && message
+                .to_string()
+                .contains(r#""currentValue":"claude-agent/sonnet""#)
+    };
+    while !seen.iter().any(sonnet) {
+        seen.push(editor.next_line().expect("stdout stays open"));
+    }
+
+    drop(daemon);
+    let _restarted = home.spawn(on_claude(&home, "forty-two"));
+    let mut client = home.client();
+    // It has no log, so only the thread can have brought it back.
+    eventually("the thread reopens its Session", || {
+        client
+            .open(&home, json!({ "Resume": { "id": session } }))
+            .ok()
+    });
+    // The thread restores after it attaches, so the Daemon shows them a moment later.
+    let id = super::harness::session_id(&session);
+    eventually("the Mode and the Model are restored", || {
+        let snapshot = client.attach(id);
+        let mode = snapshot["live"]
+            .as_array()
+            .is_some_and(|live| live.contains(&json!({ "Mode": "plan" })));
+        let model = snapshot["session"]["kind"]["Root"]["model"] == json!("claude-agent/sonnet");
+        (mode && model).then_some(())
+    });
+    let (updates, answer) = editor.ask(
+        5,
+        "session/prompt",
+        json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "hello" }] }),
+    );
+
+    assert_eq!(
+        answer["result"]["stopReason"],
+        json!("end_turn"),
+        "{answer}"
+    );
+    let said: String = updates
+        .iter()
+        .filter(|message| {
+            message["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk")
+        })
+        .filter_map(|message| message["params"]["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(said, "forty-two", "{updates:?}");
+}
+
+#[test]
+fn an_idle_thread_with_turns_is_back_in_plan_mode_after_a_daemon_restart() {
+    let home = Home::new();
+    let command = on_claude(&home, "forty-two");
+    let daemon = home.spawn(on_claude(&home, "forty-two"));
+    drop(home.client());
+    let _launched = StopDaemon(&home);
+    let mut editor = Acp::spawn(command);
+    editor.start();
+    let (_, created) = editor.ask(
+        2,
+        "session/new",
+        json!({ "cwd": home.workspace, "mcpServers": [] }),
+    );
+    let session = created["result"]["sessionId"].clone();
+    assert!(session.is_string(), "{created}");
+    let (_, answer) = editor.ask(
+        3,
+        "session/set_config_option",
+        json!({ "sessionId": session, "configId": "mode", "value": "plan" }),
+    );
+    assert!(answer["error"].is_null(), "{answer}");
+    let (_, answer) = editor.ask(
+        4,
+        "session/prompt",
+        json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "hello" }] }),
+    );
+    assert_eq!(
+        answer["result"]["stopReason"],
+        json!("end_turn"),
+        "{answer}"
+    );
+
+    drop(daemon);
+    let _restarted = home.spawn(on_claude(&home, "forty-two"));
+    let mut client = home.client();
+    let id = super::harness::session_id(&session);
+    eventually("the thread reopens its Session", || {
+        client
+            .open(&home, json!({ "Resume": { "id": session } }))
+            .ok()
+    });
+    // A reloaded idle root opens in the configured Mode, so only the thread can have set it.
+    eventually("the Mode is restored", || {
+        client.attach(id)["live"]
+            .as_array()
+            .is_some_and(|live| live.contains(&json!({ "Mode": "plan" })))
+            .then_some(())
+    });
 }

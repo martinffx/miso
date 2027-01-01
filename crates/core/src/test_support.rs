@@ -27,6 +27,22 @@ pub fn child_with_outcome(
     )
 }
 
+/// Writes an executable `/bin/sh` script of `body` to `path`. A child writes it, so that no test
+/// thread ever holds it open for writing: a process another test forks meanwhile would inherit
+/// that and make running it fail (`ETXTBSY`).
+pub fn write_script(path: &std::path::Path, body: &str) {
+    let written = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""#,
+        ])
+        .args(["sh", body])
+        .arg(path)
+        .status()
+        .expect("run sh");
+    assert!(written.success(), "write the script");
+}
+
 /// A Skill catalog discovered from `SKILL.md` packages written under `root`: each is `(name,
 /// extra front matter lines)`, the extra ending in a line break when present.
 pub fn skill_catalog(

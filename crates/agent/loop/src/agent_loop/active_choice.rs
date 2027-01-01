@@ -199,6 +199,16 @@ impl<P> ActiveChoice<P> {
             live.change(|draft| draft.set_reasoning_effort(effort));
         }
         let model = state.effective_model();
+        // The Agent can replace its native provider on reload. Only the
+        // selecting Client can move to a conversation owned by a CLI.
+        if self.switch.as_ref().is_some_and(|pool| {
+            matches!(
+                pool.credential_status(&model.provider()),
+                miso_core::credentials::CredentialStatus::CliManaged
+            )
+        }) {
+            return None;
+        }
         if self.settings.model.provider() != model.provider() {
             return Some(model);
         }
@@ -241,6 +251,7 @@ impl<P> ActiveChoice<P> {
             | Setting::Cursor(_)
             | Setting::CursorBlink(_)
             | Setting::FlushOnExit(_)
+            | Setting::SelfUpdate(_)
             | Setting::SandboxMode(_)
             | Setting::ProjectTrust(..)
             | Setting::ProjectServers(..)

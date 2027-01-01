@@ -17,6 +17,7 @@ mod server;
 mod sessions;
 #[cfg(test)]
 mod test_support;
+mod update;
 #[cfg(test)]
 mod wire_tests;
 
@@ -25,8 +26,10 @@ use process::LOCK_FILE;
 pub use hosted::{FAST_WAIT, Hosted, NotSaved, SAVE_WAIT};
 pub use log_tag::Tagged;
 pub use process::{
-    DaemonInputs, InstanceLock, Stop, acquire_lock, cut_off, end_runtime, run_foreground,
+    DaemonInputs, InstanceLock, Stop, acquire_lock, cut_off, end_runtime, exec_daemon,
+    run_foreground,
 };
+pub use update::{RELEASES, ReleaseError, Releases};
 
 /// Shuts down the running Daemon, if any, so the next Client starts one that resolves the
 /// credentials afresh. True when one was running. Never starts a Daemon.

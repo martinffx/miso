@@ -95,6 +95,20 @@ impl ExternalEditor {
         }
     }
 
+    /// Stops the terminal being read. Fails, leaving input as it was, if a read does not end.
+    pub(super) fn pause_input(&self) -> io::Result<()> {
+        self.gate.pause()
+    }
+
+    /// Reads the terminal again, on a new listener: what the old one holds was not typed for the
+    /// next frame.
+    pub(super) fn resume_input(&self, app: &mut RealmApp) -> io::Result<()> {
+        app.restart_listener((self.listener)())
+            .map_err(io::Error::other)?;
+        self.gate.resume();
+        Ok(())
+    }
+
     /// Takes the UI Store's request to edit a plan, if there is one, and returns once the editor
     /// has ended. Meanwhile the Daemon's updates are folded in and nothing is drawn. Setting
     /// `quit` ends the editor and leaves the listener stopped, for the run to end. An error means
@@ -150,10 +164,7 @@ impl ExternalEditor {
             return Ok(());
         }
         resumed?;
-        // A new listener has a new channel: what the old one holds was not typed for this frame.
-        app.restart_listener((self.listener)())
-            .map_err(io::Error::other)?;
-        self.gate.resume();
+        self.resume_input(app)?;
 
         {
             // The review as it is now, so that the Refresh names the one shown on return.

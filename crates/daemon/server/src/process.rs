@@ -3,16 +3,20 @@
 //! One Daemon runs per runtime directory, held by an exclusive lock for the process's life. Every
 //! stop is a crash (ADR-0015): a signal, or a Client's `shutdown`, ends the process with no
 //! drain, and a socket it leaves behind is replaced by the next Daemon, which holds the lock and
-//! so knows nobody serves it. Nothing else ends a Daemon: with no Client and no root live it keeps
+//! so knows nobody serves it. An installed Self-Update stops it the same way, and the process then
+//! execs the new binary (`exec_daemon`). Nothing else ends a Daemon: with no Client and no root live it keeps
 //! serving, while a root is live only while a Client holds it or work executes, because a root
 //! with neither closes itself (a call parked on an approval or a question is not executing).
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use semver::Version;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::runtime::Runtime;
@@ -23,6 +27,8 @@ use super::host::{Host, HostInputs};
 use super::server::{Server, ShutdownKind, StopNotice};
 use super::sessions::{Serving, SessionRegistry, wake_cut_off};
 use crate::factory::ProviderPool;
+use crate::update::{Releases, SelfUpdate};
+use miso_core::build::Build;
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::fs_private::{
     create_private_directory, flock_exclusive, reject_symlink, repair_private_directory,
@@ -42,11 +48,14 @@ pub(crate) const LOCK_FILE: &str = "daemon.lock";
 /// The socket's file name in the runtime directory; Clients connect to it.
 pub(crate) use miso_client::SOCKET_FILE;
 
-/// Why `run` returned. Every stop is a crash: the caller exits the process at once.
+/// Why `run` returned. Every stop is a crash: the caller ends the process at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     /// SIGINT, SIGTERM or SIGHUP, with its number. A Client's `shutdown` stops as SIGTERM does.
     Signal(i32),
+    /// A release is installed and no command is running: the caller stops as for a signal, then
+    /// calls `exec_daemon`.
+    Update,
 }
 
 /// What `miso daemon` and `Hosted` are launched with: the process-wide state the Host is built from.
@@ -62,6 +71,8 @@ pub struct DaemonInputs {
     pub models: ModelCatalog,
     /// This build's id, which `hello` answers with.
     pub version: Version,
+    /// The `miso` recorded at startup, which ACP agents run to reach the `subagent` tool.
+    pub exe: PathBuf,
     /// Replaces the process's tracing filter after `/reload`.
     pub reload_log_filter: fn(&str),
 }
@@ -133,7 +144,7 @@ pub fn end_runtime(runtime: Runtime) {
     end_runtime_within(runtime, EXIT_GRACE);
 }
 
-/// Ends this process's work as a crash would, for a caller that exits next (ADR-0015). The logs
+/// Ends this process's work as a crash would, for a caller that exits or execs next (ADR-0015). The logs
 /// close first, so nothing the stop ends is recorded: not a killed command's result, a dropped
 /// stream or a Client gone. The runtime is left running: ending it would only let tasks see each
 /// other end. Each `claude` gets a SIGTERM, as when it is dropped: closing its pipes would let it
@@ -148,21 +159,49 @@ pub fn cut_off() {
     miso_provider_claude::stop_all_claude_processes();
 }
 
+/// Replaces this process with the Daemon at `exe`, which keeps the pid. The caller has called
+/// `cut_off` and flushed the logs, as no destructor runs. Returns only if that failed, having
+/// added why to the log, whose writer is gone by then.
+pub fn exec_daemon(exe: &Path) -> io::Error {
+    let error = Command::new(exe).arg("daemon").exec();
+    let log = File::options()
+        .append(true)
+        .open(miso_core::config::log_path());
+    // Nowhere is left to say that this failed.
+    let _ = log.and_then(|mut log| {
+        writeln!(
+            log,
+            "ERROR the installed {} did not start: {error}",
+            exe.display()
+        )
+    });
+    error
+}
+
 /// `end_runtime` for a stop that cannot wait as long.
 pub(crate) fn end_runtime_within(runtime: Runtime, grace: Duration) {
     runtime.shutdown_timeout(grace);
 }
 
-/// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`.
-pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Result<Stop> {
+/// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`. `build` is
+/// what it updates, from `releases`.
+pub async fn run_foreground(
+    lock: &InstanceLock,
+    inputs: DaemonInputs,
+    build: &Build,
+    releases: Releases,
+) -> io::Result<Stop> {
     let version = inputs.version.clone();
     let registry = registry(inputs, Serving::Daemon)?;
+    let config = registry.clone();
+    let self_update = SelfUpdate::of(build, releases, move || config.self_update_setting());
     run(
         lock,
         &runtime_dir(),
         registry,
         version,
         ClientEnv::capture(),
+        Some(self_update),
     )
     .await
 }
@@ -178,6 +217,7 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
         model_names,
         models,
         version: _,
+        exe,
         reload_log_filter,
     } = inputs;
     let store_root = config_path
@@ -189,7 +229,7 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
         config: &config,
         prompt_modes,
         // Nothing is resolved here: a Session whose provider has no credential still opens.
-        providers: ProviderPool::from_config(auth_path.clone(), &config),
+        providers: ProviderPool::from_config(auth_path.clone(), exe, &config),
         auth_path,
         config_state,
         model_names,
@@ -204,20 +244,24 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
 
 /// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a
 /// signal or a Client's `shutdown`. Meanwhile it takes up the work the last Daemon was cut off
-/// from, each login shell starting from `own_env`. The `InstanceLock` is the proof that no other
-/// Daemon serves `dir`.
+/// from, each login shell starting from `own_env`, runs `self_update`'s daily check and stops
+/// for the restart onto what it installed. The `InstanceLock` is the proof that no other Daemon serves `dir`.
 pub(crate) async fn run(
     _lock: &InstanceLock,
     dir: &Path,
     registry: SessionRegistry,
     version: Version,
     own_env: ClientEnv,
+    self_update: Option<SelfUpdate>,
 ) -> io::Result<Stop> {
     let socket = dir.join(SOCKET_FILE);
     let listener = bind(&socket)?;
     tracing::info!(pid = std::process::id(), socket = %socket.display(), "daemon listening");
 
-    let server = Server::new(registry.clone(), version);
+    let mut server = Server::new(registry.clone(), version);
+    if let Some(self_update) = &self_update {
+        server = server.with_self_update(self_update.clone());
+    }
     let mut connections = JoinSet::new();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -225,8 +269,30 @@ pub(crate) async fn run(
     // With the handlers in place, so that a signal stops what this starts. Its handle is dropped:
     // the pass runs to its end on its own, and nothing waits for it.
     tokio::spawn(wake_cut_off(registry.clone(), own_env));
+    if let Some(self_update) = self_update.clone() {
+        tokio::spawn(self_update.run());
+    }
+    // Boxed as `Send` here: left in `run`'s own type, the compiler's proof of it recurses too far.
+    let mut restart_due: BoxFuture<'_, ()> = match &self_update {
+        Some(update) => Box::pin(update.restart_due(|| registry.is_running_command())),
+        None => Box::pin(std::future::pending()),
+    };
     loop {
         tokio::select! {
+            // In order: a stop wins over a restart that is due, and over an accept that keeps failing.
+            biased;
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            kind = server.shutdown_requested() => {
+                tracing::info!(deliberate = kind == ShutdownKind::Deliberate,
+                    "a Client asked the daemon to shut down");
+                if kind == ShutdownKind::Deliberate {
+                    stop_deliberately(&server, listener).await;
+                }
+                return Ok(stopped_by(libc::SIGTERM, connections));
+            }
+            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
+            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
+            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     let server = server.clone();
@@ -240,18 +306,12 @@ pub(crate) async fn run(
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
-            Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            kind = server.shutdown_requested() => {
-                tracing::info!(deliberate = kind == ShutdownKind::Deliberate,
-                    "a Client asked the daemon to shut down");
-                if kind == ShutdownKind::Deliberate {
-                    stop_deliberately(&server, listener).await;
-                }
-                return Ok(stopped_by(libc::SIGTERM, connections));
+            () = &mut restart_due => {
+                // As `/restart` does: no Client is told, so each connects again.
+                tracing::info!("restarting onto the installed update");
+                connections.detach_all();
+                return Ok(Stop::Update);
             }
-            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
-            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
-            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
         }
     }
 }

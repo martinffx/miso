@@ -9,12 +9,13 @@
 //!
 //! `Client::connect` is only the connection; `hello` adds the `hello` and what the versions mean,
 //! and `open_session` adds the Session: the one path a Client takes to a Daemon, at startup and
-//! again, once, when the connection drops (US-6'). The Agent Store's use of it layers on top
-//! (`app::remote` connects it). `open_session_if_running` and `open_session_on_stream` are the same
-//! path without a launch, so a caller can host a Server in process instead. `hello_if_running`
-//! greets a Daemon and stops there, for a caller that only asks whether one is up; `start_daemon`
-//! starts one without opening a Session. A Daemon is stopped, never launched, by `shutdown_daemon`
-//! and `stop_daemon` (any version) and by `stop_if_too_old` (only one this build cannot talk to).
+//! again when the connection drops: the TUI tries once (`app::remote` connects it, under the
+//! Agent Store), and `miso -p` and `miso acp` retry for 60 seconds (`reopen`).
+//! `open_session_if_running` and `open_session_on_stream` are the same path without a launch, so a
+//! caller can host a Server in process instead. `hello_if_running` greets a Daemon and stops
+//! there, for a caller that only asks whether one is up; `start_daemon` starts one without opening
+//! a Session. A Daemon is stopped, never launched, by `shutdown_daemon` and `stop_daemon` (any
+//! version) and by `stop_if_too_old` (only one this build cannot talk to).
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -33,8 +34,8 @@ use self::hello::{Standing, Started, StopOutcome, Target};
 use crate::follow::{Assembling, Assembly, Gap};
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, HelloResult, Incoming, MAX_LINE_BYTES,
-    OpenParams, Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry,
-    SessionsParams, ShutdownParams, Snapshot,
+    OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult,
+    SessionEntry, SessionsParams, ShutdownParams, Snapshot,
 };
 use miso_core::fs_private::runtime_dir;
 use semver::Version;
@@ -63,38 +64,36 @@ pub trait Launcher {
     fn launch(&self) -> io::Result<()>;
 }
 
-/// Runs this executable as `miso daemon`, detached: its own session, so closing the Client's
-/// terminal does not hang it up, no stdio, and from `/`, so it holds no Client's directory.
-pub struct DetachedDaemon;
+/// Runs the `miso` at this path, the one recorded at startup (`miso_core::build::Build`), as
+/// `miso daemon`, detached: its own session, so closing the Client's terminal does not hang it up,
+/// no stdio, and from `/`, so it holds no Client's directory.
+pub struct DetachedDaemon(pub PathBuf);
 
 impl Launcher for DetachedDaemon {
     fn launch(&self) -> io::Result<()> {
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(&self.0);
         command
             .arg("daemon")
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = detach(&mut command).spawn()?;
+        // SAFETY: `setsid` takes no arguments, touches no memory and is async-signal-safe, which
+        // is all `pre_exec` allows between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
         // The Daemon outlives this wait only if it never exits first; reaping it keeps a zombie
-        // from sitting in the process table while the Client runs.
+        // from sitting in the process table while the Client runs. An exec ends the reaper, so
+        // after a relaunch the Daemon may stay a zombie until the TUI quits.
         thread::spawn(move || child.wait());
         Ok(())
-    }
-}
-
-/// Makes `command` start in a session of its own, with no controlling terminal.
-fn detach(command: &mut Command) -> &mut Command {
-    // SAFETY: `setsid` takes no arguments, touches no memory and is async-signal-safe, which is
-    // all `pre_exec` allows between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        })
     }
 }
 
@@ -112,6 +111,13 @@ pub enum ConnectError {
         waited: Duration,
         log: PathBuf,
     },
+    /// The Daemon closed the connection or did not answer, as one that stops does: not a refusal,
+    /// so asking again may work.
+    #[error("{0}")]
+    Lost(String),
+    /// The Daemon said the user stopped it (`miso stop`), so this asks no other.
+    #[error("the daemon was stopped")]
+    Stopped,
     #[error("hello failed: {0}")]
     Hello(String),
     #[error("could not open the session: {0}")]
@@ -124,6 +130,9 @@ pub enum ConnectError {
     /// The Daemon answered `sessions` with `method not found`: it predates the call.
     #[error("run /restart in miso to update the daemon")]
     SessionsUnsupported,
+    /// The Daemon could not read an `open` of an empty Session: it predates that start.
+    #[error("run /restart in miso to update the daemon")]
+    EmptyUnsupported,
     /// The Daemon is older than the oldest this build supports. `miso` in a terminal offers to
     /// restart it.
     #[error("the daemon is too old for this miso; run miso in a terminal to restart it")]
@@ -337,9 +346,13 @@ fn hello_if_running_at(target: &Target) -> Result<Option<HelloResult>, ConnectEr
 }
 
 /// Connects to the Daemon, starting one when none is running, and greets it without opening a
-/// Session or judging its version. It says whether this call launched it.
-pub fn start_daemon(version: Version) -> Result<(Started, HelloResult), ConnectError> {
-    start_daemon_at(&Target::current(version, Arc::new(DetachedDaemon)))
+/// Session or judging its version. It says whether this call launched it. `exe` is the recorded
+/// path of this binary, which a Daemon is started from.
+pub fn start_daemon(
+    version: Version,
+    exe: PathBuf,
+) -> Result<(Started, HelloResult), ConnectError> {
+    start_daemon_at(&Target::current(version, Arc::new(DetachedDaemon(exe))))
 }
 
 fn start_daemon_at(target: &Target) -> Result<(Started, HelloResult), ConnectError> {
@@ -382,11 +395,13 @@ impl Client {
         cwd: Option<PathBuf>,
     ) -> Result<Vec<SessionEntry>, ConnectError> {
         let (mut client, _) = Self::connect_greeted(target)?;
-        // `ask` reports a Daemon that was lost or did not answer as an `Open` failure.
+        // `ask` also fails for a Daemon that was lost or did not answer.
         let answer = client
             .ask(ClientCall::Sessions(SessionsParams { cwd }))
             .map_err(|error| match error {
-                ConnectError::Open(reason) => ConnectError::Sessions(reason),
+                ConnectError::Open(reason) | ConnectError::Lost(reason) => {
+                    ConnectError::Sessions(reason)
+                }
                 other => other,
             })?;
         match answer {
@@ -399,16 +414,23 @@ impl Client {
         }
     }
 
+    /// As `call` with an `open`, telling apart a Daemon that cannot read the start of one.
+    fn call_open(&mut self, open: OpenParams) -> Result<ServerResult, ConnectError> {
+        let empty = matches!(open.start, OpenStart::Empty { .. });
+        self.ask(ClientCall::Open(open))?
+            .map_err(|error| match error {
+                RpcError::InvalidParams(_) if empty => ConnectError::EmptyUnsupported,
+                other => refusal(other),
+            })
+    }
+
     /// Sends a setup call and waits for its answer. A refusal is `NotFound` for a missing Session
     /// and `Open` otherwise.
     ///
     /// Drops unrelated messages while waiting. If already attached, reattach and take the fresh
     /// Snapshot before reading updates again.
     pub fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
-        self.ask(call)?.map_err(|error| match error {
-            RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
-            other => ConnectError::Open(other.to_string()),
-        })
+        self.ask(call)?.map_err(refusal)
     }
 
     /// Asks a greeted Daemon to shut down and waits until it closes the connection, which it does
@@ -462,11 +484,11 @@ impl Client {
     }
 
     /// Like `call`, but keeps a refusal as the inner error. An unreadable reply fails at once
-    /// with `Open`.
+    /// with `Open`, a Daemon that is gone or silent with `Lost`, and one that says the user
+    /// stopped it with `Stopped`.
     fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
-        self.send(&ClientMessage { id, call })
-            .map_err(|error| ConnectError::Open(error.to_string()))?;
+        self.send(&ClientMessage { id, call }).map_err(unsent)?;
         let deadline = Instant::now() + CALL_PATIENCE;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -482,11 +504,14 @@ impl Client {
                 Ok(Inbound::Malformed(fault)) if fault.id == Some(id) => {
                     return Err(ConnectError::Open(fault.to_string()));
                 }
+                Ok(Inbound::Message(ServerMessage::DaemonStopped)) => {
+                    return Err(ConnectError::Stopped);
+                }
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ConnectError::Open("lost the daemon".into()));
+                    return Err(ConnectError::Lost("lost the daemon".into()));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(ConnectError::Open("the daemon did not answer".into()));
+                    return Err(ConnectError::Lost("the daemon did not answer".into()));
                 }
                 Ok(_) => {}
             }
@@ -509,8 +534,7 @@ impl Client {
             let mut deadline = Instant::now();
             loop {
                 if let Some(call) = outgoing.take() {
-                    self.send(&call)
-                        .map_err(|error| ConnectError::Open(error.to_string()))?;
+                    self.send(&call).map_err(unsent)?;
                     deadline = Instant::now() + CALL_PATIENCE;
                 }
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -553,11 +577,15 @@ impl Client {
                     Ok(Inbound::Malformed(fault)) if fault.id == Some(assembly.asked()) => {
                         return Err(ConnectError::Open(fault.to_string()));
                     }
+                    // The user stopped it: connecting again would start it.
+                    Ok(Inbound::Message(ServerMessage::DaemonStopped)) => {
+                        return Err(ConnectError::Stopped);
+                    }
                     Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
-                        return Err(ConnectError::Open("lost the daemon".into()));
+                        return Err(ConnectError::Lost("lost the daemon".into()));
                     }
                     Err(RecvTimeoutError::Timeout) => {
-                        return Err(ConnectError::Open("the daemon did not answer".into()));
+                        return Err(ConnectError::Lost("the daemon did not answer".into()));
                     }
                     Ok(other) => self
                         .earlier
@@ -567,6 +595,23 @@ impl Client {
                 }
             }
         }
+    }
+}
+
+/// A call that could not be written.
+fn unsent(error: io::Error) -> ConnectError {
+    match error.kind() {
+        // Nothing was written: the call itself cannot be sent.
+        io::ErrorKind::InvalidInput => ConnectError::Open(error.to_string()),
+        _ => ConnectError::Lost(error.to_string()),
+    }
+}
+
+/// A setup call the Daemon refused.
+fn refusal(error: RpcError) -> ConnectError {
+    match error {
+        RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
+        other => ConnectError::Open(other.to_string()),
     }
 }
 
@@ -647,5 +692,6 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
 }
 
 pub(crate) mod hello;
+pub(crate) mod reopen;
 #[cfg(test)]
 mod tests;

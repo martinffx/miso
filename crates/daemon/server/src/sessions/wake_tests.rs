@@ -156,6 +156,7 @@ async fn only_a_daemons_registry_writes_markers() {
             model_names: ModelNames::default(),
             models: ModelCatalog::empty(),
             version: Version::new(0, 1, 0),
+            exe: "miso".into(),
             reload_log_filter: |_| {},
         };
         let registry = registry(inputs, serving).unwrap();
@@ -669,7 +670,7 @@ async fn the_daemon_keeps_serving_while_the_pass_runs_and_after_it() {
         tokio::spawn(async move {
             let lock = InstanceLock::take(&dir)?;
             let version = miso_client::test_build_id();
-            run(&lock, &dir, served, version, own).await
+            run(&lock, &dir, served, version, own, None).await
         })
     };
     eventually("the login shell starts", || held_shells(&f).len() == 1).await;

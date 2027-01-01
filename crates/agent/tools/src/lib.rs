@@ -13,6 +13,7 @@ pub use auto_approval::{
     DENIED_BY_USER, MAX_TEXT_CHARS, ResolveProviderFuture, ReviewResolver, ReviewTicket, Reviews,
     Ruling,
 };
+pub use mcp::delegation::{listen as listen_for_delegation, relay as relay_delegation};
 pub use mcp::{
     BinaryKind, CallFailure, CallResult, GroupGuard, ListedTool, McpConnection, McpContent,
     McpFailure, ProcessSlot, stop_all_process_groups, without_library_logs,

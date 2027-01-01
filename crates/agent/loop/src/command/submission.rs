@@ -125,6 +125,7 @@ mod tests {
             ("/mcp", ClientOnly),
             ("/reload", ClientOnly),
             ("/restart", ClientOnly),
+            ("/update", ClientOnly),
             ("/exit", ClientOnly),
             ("/config", OpenConfig),
             ("/clear", NewSession),

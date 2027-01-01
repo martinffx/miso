@@ -44,7 +44,10 @@ pub fn test_build_id() -> semver::Version {
 /// Session Log that records the Session's Mode or continuation, and it never shows the plan a
 /// User Item was approved with. 0.1.0 cannot read a `Snapshot`, whose `children` became
 /// `subagents`, and answers the `turns` request, which brings the turns an `attach` no longer
-/// holds, with `method not found`.
+/// holds, with `method not found`. It also cannot read an ACP runtime binding, negotiated
+/// capabilities, external activity Items and deltas, CLI-managed credential status or external
+/// permission requests and their Session-addressed replies. An interrupted result submission can
+/// also carry `ResultDeliveryState::Interrupted`.
 pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
@@ -54,8 +57,8 @@ pub use message::MAX_TITLE_CHARS;
 pub use message::{
     AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, HelloParams,
     HelloResult, ListedState, ListedSubagent, OpenParams, OpenStart, Opened, ReloadParams,
-    RequestParams, SandboxBackend, SandboxStatus, ServerMessage, ServerResult, SessionEntry,
-    SessionsParams, ShutdownParams, Snapshot, Update,
+    RequestParams, SandboxBackend, SandboxStatus, SelfUpdateParams, SelfUpdateStatus,
+    ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, Update,
 };
 pub use turns::{ReplyTurn, TurnRange, TurnsParams, TurnsReply};
 

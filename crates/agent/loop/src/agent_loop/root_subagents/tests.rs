@@ -516,6 +516,53 @@ fn cancel_absorbs_a_later_wake() {
     assert_eq!(signal, ChildSignal::Cancel);
 }
 
+#[tokio::test]
+async fn stopping_an_idle_acp_main_before_its_wake_holds_the_result_after_reopen() {
+    let (_dir, mut root) = live();
+    let store = root.store().clone();
+    let id = root.session().id();
+    let mut child = child_of(id);
+    miso_core::types::apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    root.change(|d| {
+        d.apply_decider(|s| {
+            s.bind_acp(
+                miso_core::config::ProviderId::new("example").unwrap(),
+                "main".to_string().try_into().unwrap(),
+            )
+        })
+        .unwrap();
+        miso_session::add_turn(d, "delegate");
+        d.start_assistant_turn().unwrap();
+        d.apply_decider(Session::finalize_assistant_turn).unwrap();
+        d.apply_certain_decider(|s| s.import_child_result(&child));
+    });
+    assert!(root.feed_handle().has_work_to_wake());
+    root.close().await.unwrap();
+    let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(id)).unwrap();
+    assert!(root.feed_handle().has_work_to_wake());
+    let cancel = Action::Cancel {
+        turn_id: root.session().current_turn_id(),
+    };
+    let (command, rx) = request(id, uuid::Uuid::new_v4(), cancel);
+    let routed = route_command(None, &Default::default(), command, &mut root).await;
+    assert!(matches!(
+        routed,
+        Some(Routed::Action(Action::Cancel { .. }))
+    ));
+    root.finish_request();
+    assert!(matches!(rx.await.unwrap(), Reply::Accepted { .. }));
+    root.close().await.unwrap();
+    let root = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
+    assert!(root.session().has_pending_child_results());
+    assert!(root.session().continuation().holds());
+    assert!(!root.feed_handle().has_work_to_wake());
+}
+
 #[test]
 fn wake_then_cancel_becomes_cancel() {
     let mut signal = ChildSignal::Idle;
