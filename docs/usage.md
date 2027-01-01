@@ -1023,14 +1023,17 @@ and selects with the mouse instead. Some systems keep Ctrl+Space for themselves
 then.
 
 To find text, press F3 and type in the row under the transcript. Find ignores case
-and searches the text as drawn, including [opened calls](#how-much-detail-to-show).
-Open a group or call before searching for text inside it. A match can wrap
-onto the next row. A line break ends it. Find skips text cut off at the
-window's right edge and Markdown markup hidden by rendering. Miso highlights all matches in view and marks the current
-one in the accent colour. The count at the right shows its place among the
+and searches the whole Session. Matches on screen show at once. When you pause,
+Miso searches the whole log, including tool calls and output that are closed, and
+opens whatever hides the match you go to; Esc closes it again. This search counts
+the stored text, so its count can differ from what is on screen: Markdown markup
+is included, and a match that is not drawn shows the top of its item. A match can
+wrap onto the next row. A line break ends it. Miso highlights all matches in view
+and marks the current one in the accent colour. The count at the right shows its place among the
 matches, such as `3/12`, the oldest being 1.
-A trailing `…` or `searching…` means a long conversation is still being searched.
-Until then Ctrl+N and Ctrl+P do not move past the part already searched.
+A trailing `…` or `searching…` means the search is still going on. `partial`
+means Miso could not search the whole log, so only what is loaded was counted.
+Ctrl+N and Ctrl+P reach the newest 1,000 matches; the count is still the total.
 Ctrl+N moves to the next, newer match and Ctrl+P to the previous, older one.
 Enter closes find and stays at the match, and the view holds there until you
 follow again (a following view with no match keeps following); Esc closes it and

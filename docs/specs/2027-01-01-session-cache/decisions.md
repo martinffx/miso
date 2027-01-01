@@ -105,3 +105,23 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Reviews:** one full review, which found one blocking bug: the UI attached again and again while a large running Subagent streamed. It is fixed with a test that failed before. The coordinator read that fix, a change to one function, instead of sending it to a second reviewer.
 - **Left:** a Subagent that starts while a Client is attached is still sent as its whole log, so T15's "no message carries a whole Session" does not fully hold. Over the line limit, the Client attaches again and loads it in parts.
 - **Filed, not fixed:** `miso-b86w.29`.
+
+## T16: Find counts stored text, not drawn text
+
+- **Answer:** The Daemon's total counts matches in what the log stores, as `design.md` says. It can differ from the old on-screen count where the two texts differ: shell output, tool input drawn in both header and body, markdown syntax and the Assignment banner.
+- **Kept from the UI:** case folding and the counting of occurrences, now shared in `miso_core::find`.
+
+## PR 4: the secret scan matched a test value
+
+- **Answer:** Published. The match was an `@` file reference in a test, in a field that holds such references. The same value is already on main.
+- **Source:** A separate agent judged it and repeated the scan; nothing else matched.
+
+## T17: how Find's count stays right while a run continues
+
+- **Answer:** The Daemon's answer counts for a turn that was settled when Find asked and has not changed since. Every other turn is counted in the UI with the same counting code. So no match counts twice and no further request is needed.
+- **Cancel:** The protocol has no cancel message. On leaving, the UI sends a `find` for a nil Session ID, which ends the running search and is refused without reading anything.
+
+## PR 5: reviews and what was left
+
+- **Reviews:** one full review, which found one blocking bug: Find stayed on "no matches" when the word streamed in after an empty answer. It is fixed with a test that failed before. The coordinator read that fix instead of sending it to a second reviewer.
+- **Filed, not fixed:** `miso-b86w.30`.

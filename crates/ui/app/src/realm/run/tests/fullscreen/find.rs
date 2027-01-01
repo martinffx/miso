@@ -10,6 +10,7 @@ use ratatui::style::{Color, Modifier};
 use std::sync::Arc;
 use tuirealm::event::{Event, KeyEvent, NoUserEvent};
 
+mod daemon;
 mod enter;
 
 const HINT: &str = "ctrl+n newer · ctrl+p older · enter stays · esc returns";

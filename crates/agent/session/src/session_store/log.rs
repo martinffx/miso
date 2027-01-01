@@ -33,6 +33,7 @@ pub(crate) use miso_core::protocol::RequestId;
 pub(crate) use miso_core::session_log::{LogLine, Seq};
 
 mod assignments;
+mod find;
 mod probe;
 mod saving;
 mod writer;

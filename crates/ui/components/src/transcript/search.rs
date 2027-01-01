@@ -7,6 +7,7 @@
 
 use super::position::{EntryKey, Position, TranscriptLayout};
 use super::text::TextLayout;
+use miso_core::find::{MAX_QUERY_BYTES, fold_char};
 use ratatui::layout::Rect;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,10 +17,6 @@ use unicode_segmentation::GraphemeCursor;
 /// The text one step reads, as in Codex: folding and matching it takes a small part of a frame,
 /// and a mebibyte is read in about a second of frames.
 const STEP_BYTES: usize = 16 * 1024;
-
-/// A longer query matches nothing: its reach, four times its folded form, must stay under a step,
-/// or streamed text would take all of it.
-const QUERY_BYTES: usize = 1024;
 
 /// The matches of a query. They are kept by entry key and as offsets, so another width needs a new
 /// search only where the view cuts a row off.
@@ -39,6 +36,8 @@ pub struct Search {
     /// The current match before another width drew its entry's text anew, until it is chosen
     /// again: its line's number, and its place among that line's matches.
     moved: Option<(EntryKey, usize, usize)>,
+    /// The current match is the one [`Self::point`] named, which a step leaves alone.
+    pointed: bool,
 }
 
 impl Search {
@@ -54,7 +53,7 @@ impl Search {
             };
         }
         // A match never crosses a hard break.
-        if self.folded.is_empty() || query.len() > QUERY_BYTES || query.contains('\n') {
+        if self.folded.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains('\n') {
             return false;
         }
         self.follow(layout, width);
@@ -65,7 +64,38 @@ impl Search {
             }
             entry.search(&self.folded, width, &mut budget);
         }
-        self.choose()
+        !self.pointed && self.choose()
+    }
+
+    /// The current match: its entry, and which of that entry's matches it is.
+    pub fn current(&self) -> Option<(EntryKey, usize)> {
+        self.current
+    }
+
+    /// Makes the `nth` match of the entry `key` current, whether the text drawn has it or not,
+    /// and searches that entry at once.
+    pub fn point(&mut self, (key, nth): (EntryKey, usize), layout: &TranscriptLayout, width: u16) {
+        self.follow(layout, width);
+        if let Some(&at) = self.places.get(&key) {
+            let mut budget = usize::MAX;
+            self.entries[at].search(&self.folded, width, &mut budget);
+        }
+        self.current = Some((key, nth));
+        self.moved = None;
+        self.pointed = true;
+    }
+
+    /// The matches drawn in the entries that are no turn's, in drawn order: each entry with its
+    /// count.
+    pub fn outside_turns(&mut self) -> Vec<(EntryKey, usize)> {
+        let outside = self.entries.iter_mut().filter(|e| e.key.turn().is_none());
+        outside
+            .map(|entry| {
+                let mut budget = usize::MAX;
+                entry.search(&self.folded, self.width, &mut budget);
+                (entry.key, entry.matches.len())
+            })
+            .collect()
     }
 
     /// Whether all the text has been searched, so that the number and the total are final.
@@ -176,10 +206,18 @@ impl Search {
 
     /// The Position that shows the rows of the current match, its start before its end, moving no
     /// further than it takes: `position` itself when they are in view, or when there is no
-    /// current match.
+    /// current match. A match pointed at that is not in the drawn text shows the top of its
+    /// entry.
     pub fn reveal(&self, layout: &TranscriptLayout, position: Position, height: u16) -> Position {
         let Some((index, nth)) = self.place() else {
-            return position;
+            let pointed = self.current.filter(|_| self.pointed);
+            return match pointed.and_then(|(key, _)| layout.index_of(key)) {
+                Some(at) => {
+                    let placed = &layout.entries()[at];
+                    layout.reveal(position, height, placed.top + placed.gap)
+                }
+                None => position,
+            };
         };
         let searched = &self.entries[index];
         let range = &searched.matches[nth];
@@ -412,15 +450,6 @@ fn source(layout: &TextLayout) -> &str {
 /// form, and takes at most four.
 fn overlap(query: &str) -> usize {
     query.len() * 4
-}
-
-/// Case folding, near enough, from what `std` has: going through upper case makes `ß` `ss` and
-/// gives both Greek sigmas one form.
-fn fold_char(character: char) -> impl Iterator<Item = char> {
-    character
-        .to_lowercase()
-        .flat_map(char::to_uppercase)
-        .flat_map(char::to_lowercase)
 }
 
 /// `range`, widened to whole graphemes.

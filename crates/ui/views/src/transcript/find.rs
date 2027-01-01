@@ -1,6 +1,8 @@
 //! Find in the Transcript: from the Composer's request, through the query typed in the
 //! Transcript's bottom row, to Enter, which stays at the match, or Esc, which returns to where
-//! the view was. It searches the Session as it is now, a bounded amount each frame.
+//! the view was. It searches the turns the UI holds at once, a bounded amount each frame. Once
+//! the query has rested, the Daemon searches the whole Session Log, and its answer decides the
+//! count and the order of the matches.
 //!
 //! The keys are derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/search.rs` and
 //! `search_footer.rs` at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso:
@@ -9,16 +11,24 @@
 use super::{Doing, Transcript};
 use crate::text_editor::{EditAction, TextEditor};
 use crate::theme;
+use miso_core::find::Query;
+use miso_core::identity::Same;
 use miso_core::keymap::Keymap;
+use miso_core::protocol::RequestId;
 use miso_core::types::Session;
 use miso_core::view_state::CursorStyle;
+use miso_ui_components::projection::{Opened, Verbosity};
 use miso_ui_components::theme::UiTheme;
 use miso_ui_components::transcript::position::{Position, TranscriptLayout};
+use miso_ui_components::transcript::results::Results;
 use miso_ui_components::transcript::search::Search;
 use miso_ui_store::ui::{TranscriptMode, keymap};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -28,6 +38,8 @@ use uuid::Uuid;
 /// The query's label, on a row wide enough to spare it.
 const LABEL: &str = "Find: ";
 const LABELLED_WIDTH: u16 = 30;
+/// How long the query rests before the Daemon is asked.
+const PAUSE: Duration = Duration::from_millis(150);
 
 /// What a key does in find.
 pub(crate) enum FindKey {
@@ -70,11 +82,52 @@ pub(super) struct Find {
     session: Uuid,
     query: TextEditor,
     search: Search,
-    /// Where the view was read from when find opened.
+    daemon: Daemon,
+    /// Whether the user has moved among the matches of this query.
+    stepped: bool,
+    /// Where the view was read from when find opened, and what was open in it.
     origin: Position,
+    opened: [Arc<HashSet<Opened>>; Verbosity::ALL.len()],
+}
+
+/// Where the search of the whole log has got to for the query as it is.
+enum Daemon {
+    /// Not asked: since when the query has rested, if it is to be.
+    Unasked(Option<Instant>),
+    /// Asked under `id`, when the Session was `session`.
+    Asked {
+        id: RequestId,
+        query: Query,
+        session: Box<Session>,
+    },
+    /// The answer, merged with the Session as it was then: `session`.
+    Answered {
+        results: Box<Results>,
+        session: Box<Session>,
+    },
+    /// No answer will come: only the turns held are searched.
+    Unreachable,
 }
 
 impl Find {
+    /// Takes an edit of the query, which `before` was.
+    fn edited(&mut self, before: &str, now: Instant) {
+        if self.query.text() != before {
+            self.search = Search::default();
+            self.daemon = Daemon::Unasked(Some(now));
+            self.stepped = false;
+        }
+    }
+
+    fn walk(&mut self, newer: bool) {
+        match &mut self.daemon {
+            Daemon::Answered { results, .. } => results.walk(newer),
+            _ if newer => self.search.next(),
+            _ => self.search.previous(),
+        }
+        self.stepped = true;
+    }
+
     /// Whether it is still of what is shown: the same agent's same Session, and not closed.
     pub(super) fn outlives(
         &self,
@@ -156,17 +209,30 @@ impl Find {
         }
     }
 
-    /// The current match and the total, marked while there is more to search.
+    /// The current match and the total, marked while there is more to search, or when only the
+    /// turns held can be.
     fn count(&self) -> String {
         if self.query.text().is_empty() {
             return String::new();
         }
-        let finished = self.search.finished();
-        match (self.search.number(), self.search.total()) {
+        if let Daemon::Answered { results, .. } = &self.daemon {
+            return match results.number() {
+                Some(number) => format!("{number}/{}", results.total()),
+                None => "no matches".to_string(),
+            };
+        }
+        let waiting = matches!(self.daemon, Daemon::Asked { .. });
+        let finished = self.search.finished() && !waiting;
+        let count = match (self.search.number(), self.search.total()) {
             (Some(number), total) if finished => format!("{number}/{total}"),
             (Some(number), total) => format!("{number}/{total}…"),
             (None, 0) if finished => "no matches".to_string(),
             (None, _) => "searching…".to_string(),
+        };
+        if matches!(self.daemon, Daemon::Unreachable) {
+            format!("{count} partial")
+        } else {
+            count
         }
     }
 }
@@ -186,7 +252,10 @@ impl Transcript {
             session: drawn.props.session.id(),
             query: TextEditor::new(theme).with_clock(self.clock.clone()),
             search: Search::default(),
+            daemon: Daemon::Unasked(None),
+            stepped: false,
             origin,
+            opened: self.panes.of(drawn.viewed).opened.clone(),
         };
         self.doing = Doing::Finding(Box::new(find));
     }
@@ -196,23 +265,129 @@ impl Transcript {
         matches!(&self.doing, Doing::Finding(find) if !find.search.finished())
     }
 
-    /// One frame's share of the search, over the layout on screen.
+    /// One frame's share of find: asks the Daemon once the query has rested, takes its answer,
+    /// and searches the layout on screen. A search no longer wanted is cancelled.
     pub(super) fn tick_find(&mut self) {
-        let Some((viewed, width)) = self
+        let wanted = matches!(&self.doing, Doing::Finding(find) if !find.query.text().is_empty());
+        if !wanted {
+            self.agent.borrow_mut().cancel_find();
+            return;
+        }
+        let Some((viewed, width, session)) = self
             .drawn_view()
-            .map(|drawn| (drawn.viewed, drawn.props.width))
+            .map(|drawn| (drawn.viewed, drawn.props.width, drawn.props.session.clone()))
         else {
             return;
         };
+        let now = (self.clock)();
         let Doing::Finding(find) = &mut self.doing else {
             return;
         };
         let Some(layout) = self.panes.of(viewed).cache.laid_out() else {
             return;
         };
-        if find.search.step(&find.query.text(), layout, width) {
+        let mut reveal = find.search.step(&find.query.text(), layout, width);
+        let mut answered = false;
+        // A match has come where the answer had none.
+        let mut appeared = false;
+        match &mut find.daemon {
+            Daemon::Unasked(Some(since)) if now.saturating_duration_since(*since) >= PAUSE => {
+                // A query too long for the Daemon matches nothing here either.
+                find.daemon = match Query::try_from(find.query.text()) {
+                    Ok(query) => match self.agent.borrow_mut().find(session.id(), query.clone()) {
+                        Some(id) => Daemon::Asked {
+                            id,
+                            query,
+                            session: Box::new(session),
+                        },
+                        None => Daemon::Unreachable,
+                    },
+                    Err(_) => Daemon::Unasked(None),
+                };
+            }
+            Daemon::Asked {
+                id,
+                query,
+                session: asked,
+            } => {
+                let found = self.agent.borrow_mut().take_found(*id);
+                match found {
+                    Some(Some(found)) => {
+                        let mut results = Results::new(query, found, asked);
+                        results.merge(&session, &find.search.outside_turns());
+                        // A match the user moved to stays; otherwise the newest.
+                        let local = find.search.current();
+                        results.choose(local.filter(|_| find.stepped));
+                        reveal = results.current() != local;
+                        answered = true;
+                        find.daemon = Daemon::Answered {
+                            results: Box::new(results),
+                            session: Box::new(session),
+                        };
+                    }
+                    Some(None) => find.daemon = Daemon::Unreachable,
+                    None => {}
+                }
+            }
+            Daemon::Answered {
+                results,
+                session: merged,
+            } => {
+                if !merged.same(&session) {
+                    let none = results.current().is_none();
+                    results.merge(&session, &find.search.outside_turns());
+                    **merged = session;
+                    appeared = none && results.current().is_some();
+                }
+            }
+            Daemon::Unasked(_) | Daemon::Unreachable => {}
+        }
+        if answered && reveal {
+            self.open_match();
+        } else if let Daemon::Answered { results, .. } = &find.daemon {
+            if let Some(hit) = results.current() {
+                find.search.point(hit, layout, width);
+                // It is shown if it is drawn: text arriving opens nothing.
+                if appeared && find.search.number().is_some() {
+                    self.reveal_match();
+                }
+            }
+        } else if reveal {
             self.reveal_match();
         }
+    }
+
+    /// Opens whatever hides the current match of the Daemon's answer, then shows it.
+    fn open_match(&mut self) {
+        let Some(drawn) = self.drawn_view() else {
+            return;
+        };
+        let (viewed, mut props) = (drawn.viewed, drawn.props.clone());
+        let Doing::Finding(find) = &mut self.doing else {
+            return;
+        };
+        let Daemon::Answered { results, .. } = &find.daemon else {
+            return;
+        };
+        let Some(hit) = results.current() else {
+            return;
+        };
+        let pane = self.panes.of(viewed);
+        loop {
+            let opened = &mut pane.opened[props.verbosity as usize];
+            props.opened = Some(Arc::clone(opened));
+            let Some(hidden) = pane.cache.lay_out(props.clone()).hiding(hit.0) else {
+                break;
+            };
+            // Each turn of the loop opens something new, so it ends.
+            if !Arc::make_mut(opened).insert(hidden) {
+                break;
+            }
+        }
+        if let Some(layout) = pane.cache.laid_out() {
+            find.search.point(hit, layout, props.width);
+        }
+        self.reveal_match();
     }
 
     /// Moves no further than it takes to show the current match, and holds the view there.
@@ -228,7 +403,7 @@ impl Transcript {
         let Some(layout) = self.panes.of(viewed).cache.laid_out() else {
             return;
         };
-        if find.search.number().is_none() {
+        if find.search.number().is_none() && !matches!(find.daemon, Daemon::Answered { .. }) {
             return;
         }
         let to = match find.search.reveal(layout, from, height) {
@@ -238,6 +413,19 @@ impl Transcript {
         self.move_to(to);
     }
 
+    /// Steps to the next match, newer or older, and shows it.
+    fn step_match(&mut self, newer: bool) {
+        let Doing::Finding(find) = &mut self.doing else {
+            return;
+        };
+        find.walk(newer);
+        if matches!(find.daemon, Daemon::Answered { .. }) {
+            self.open_match();
+        } else {
+            self.reveal_match();
+        }
+    }
+
     /// A key while find has the keys: any that is not its own does nothing.
     pub(super) fn find_key(&mut self, key: &KeyEvent) {
         let keys = self.ui.borrow().select(keymap);
@@ -245,29 +433,26 @@ impl Transcript {
             return;
         };
         match FindKey::parse(&keys, key) {
-            Some(FindKey::Newer) => {
-                find.search.next();
-                self.reveal_match();
-            }
-            Some(FindKey::Older) => {
-                find.search.previous();
-                self.reveal_match();
-            }
+            Some(FindKey::Newer) => self.step_match(true),
+            Some(FindKey::Older) => self.step_match(false),
             Some(FindKey::Stay) => {
                 let viewed = find.viewed;
                 self.leave_transcript_mode();
                 self.panes.of(viewed).stayed = Some(self.position());
             }
             Some(FindKey::Return) => {
-                let origin = find.origin;
+                let (viewed, origin) = (find.viewed, find.origin);
+                self.panes.of(viewed).opened = find.opened.clone();
                 self.leave_transcript_mode();
                 self.read_from(origin);
             }
             Some(FindKey::PageUp) => self.page(false),
             Some(FindKey::PageDown) => self.page(true),
             Some(FindKey::Edit(edit)) => {
+                let before = find.query.text();
                 find.query.edit(&edit);
                 find.query.reset_cursor();
+                find.edited(&before, (self.clock)());
             }
             None => {}
         }
@@ -282,8 +467,10 @@ impl Transcript {
             .trim_matches(['\r', '\n'])
             .replace("\r\n", " ")
             .replace(['\r', '\n'], " ");
+        let before = find.query.text();
         // A paste over the input limit inserts nothing.
         let _ = find.query.paste(&line);
         find.query.reset_cursor();
+        find.edited(&before, (self.clock)());
     }
 }

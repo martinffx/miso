@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod definitions;
 pub mod file_path;
 pub mod file_search;
+pub mod find;
 pub mod frecency;
 pub mod fs_private;
 pub mod git_command;

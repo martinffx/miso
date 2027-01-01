@@ -20,12 +20,12 @@ pub use follow::{
     Replicas, RootLoop, Subagent, UserKey, Waiting, Work, busy_session, running,
 };
 pub use protocol::{
-    AttachParams, Catalogs, ClientCall, ClientMessage, Fault, FilesParams, GitParams, HelloParams,
-    HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES, MAX_TITLE_CHARS,
-    OpenParams, OpenStart, Opened, Reader, ReloadParams, ReplyTurn, RequestParams, RpcError,
-    SandboxBackend, SandboxStatus, SelfUpdateParams, SelfUpdateStatus, SendError, ServerError,
-    ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, TurnRange,
-    TurnsParams, TurnsReply, Unfollowable, Update, Writer, progress,
+    AttachParams, Catalogs, ClientCall, ClientMessage, Fault, FilesParams, FindParams, GitParams,
+    HelloParams, HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES,
+    MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, ReplyTurn, RequestParams,
+    RpcError, SandboxBackend, SandboxStatus, SelfUpdateParams, SelfUpdateStatus, SendError,
+    ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
+    Snapshot, TurnRange, TurnsParams, TurnsReply, Unfollowable, Update, Writer, progress,
 };
 
 pub use restore::{ShownSettings, goes_on_in};

@@ -286,7 +286,7 @@ done
     f.settle().await;
 }
 
-async fn delegating_main() -> Fixture {
+pub(super) async fn delegating_main() -> Fixture {
     let f = Fixture::new(instant("local answer")).await;
     let config: miso_core::config::Config = toml::from_str(
         r#"

@@ -22,6 +22,10 @@
 //!
 //! The Sessions are the root's loop's to read: `attach` and `turns` each ask it.
 //!
+//! `find` searches the log of the root or of a Subagent on a blocking thread, after a flush. The
+//! loop is not asked. The answer is owed like a request's reply, and a new `find` cancels the one
+//! before.
+//!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
 //! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
 //!
@@ -71,8 +75,8 @@ use super::update::{SelfUpdate, SelfUpdateState};
 use miso_agent::Command;
 use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
-    AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
-    Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
+    AttachParams, ClientCall, ClientMessage, FindParams, HelloResult, MAX_LINE_BYTES, OpenParams,
+    Opened, Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
     ServerResult, SessionsParams, ShutdownParams, TurnRange, TurnsParams, Update, Writer,
 };
 use miso_core::config::Setting;
@@ -83,6 +87,7 @@ use miso_core::project::ClientEnv;
 use miso_core::protocol::{Action, Builtin, Outcome, Reply, ReplySender, RequestId};
 
 mod attach;
+mod find;
 mod follow;
 mod plan_handoff;
 mod read;
@@ -306,6 +311,8 @@ struct Serving<'a> {
     pending: FuturesUnordered<Answer>,
     /// The root and children the Client attached to, if it has.
     follow: Option<Follow>,
+    /// The latest `find`, cancelled when it is replaced or the stream ends.
+    finding: Option<find::Running>,
     /// The Client asked for `shutdown` and its answer is not yet written.
     shutdown_asked: Option<ShutdownKind>,
     self_update: Option<&'a SelfUpdate>,
@@ -330,6 +337,7 @@ impl<'a> Serving<'a> {
             answered: HashMap::new(),
             pending: FuturesUnordered::new(),
             follow: None,
+            finding: None,
             shutdown_asked: None,
         }
     }
@@ -386,6 +394,7 @@ impl<'a> Serving<'a> {
                 Ok(None) => return None,
                 Err(error) => Err(error),
             },
+            ClientCall::Find(params) => return self.find(id, params),
             ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
@@ -516,6 +525,25 @@ impl<'a> Serving<'a> {
         let read = read::ask(&attached.commands(), params.session_id).await?;
         let root = attached.session_id();
         turns::answer(follow, root, id, params, read, self.max_line)
+    }
+
+    /// Queues the search of the open root's Session, or of a Subagent's; its answer is written
+    /// when it is done. It cancels the search before it.
+    fn find(&mut self, id: RequestId, params: FindParams) -> Option<ServerMessage> {
+        let attached = match &self.stage {
+            Stage::Open(attached) => attached,
+            Stage::Fresh => return Some(ServerMessage::error(Some(id), hello_first())),
+            Stage::Greeted => return Some(not_live(id)),
+        };
+        let (running, search) = find::search(attached, params);
+        self.finding = Some(running);
+        self.pending.push(Box::pin(async move {
+            match search.await {
+                Ok(found) => ServerMessage::ok(id, ServerResult::Found(found)),
+                Err(error) => ServerMessage::error(Some(id), error),
+            }
+        }));
+        None
     }
 
     /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,
