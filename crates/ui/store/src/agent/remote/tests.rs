@@ -34,7 +34,7 @@ impl Rig {
     pub(super) fn over(snapshot: Snapshot) -> Self {
         let wire = FakeConnection::default();
         let root = snapshot.session.id();
-        let store = AgentStore::remote(Box::new(wire.clone()), open(), Attached::of(snapshot));
+        let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot);
         Self { store, wire, root }
     }
 
@@ -962,5 +962,6 @@ mod additive;
 mod children;
 mod files;
 mod git;
+mod on_demand;
 mod reload;
 mod restorations;

@@ -2,11 +2,14 @@
 //! into a copy of its own, and the copies are listed in the root copy's live state. The children
 //! slice, the Agent Rows and the Transcript then read them there.
 //!
+//! Which children there are, and which copies the store asks for, is `subagents.rs`.
+//!
 //! The root announces a child (`ChildStarted`) before the child's lines arrive, and ends it
 //! (`ChildEnded`) after the child's last update: the copy stays listed, settled with the outcome.
 //! A child's earlier Live Changes are not replayed to a follower that joined late (decisions.md,
 //! B15), except its current Provider Pause and Context Breakdown.
 
+use super::subagents::{Fetch, Subagent};
 use super::{Recovery, Remote};
 use miso_client::{ChildSnapshot, ListedState, ListedSubagent, Update};
 use miso_core::session_log::{LogLine, Seq};
@@ -25,49 +28,22 @@ pub(super) enum Cursor {
 }
 
 impl Cursor {
-    fn seq(&self) -> Seq {
+    pub(super) fn seq(&self) -> Seq {
         match *self {
             Self::Following(seq) | Self::Retired(seq) => seq,
         }
     }
 }
 
-/// Lists the Subagents of an attach in `session`, and returns the children to follow. Each loaded
-/// Session is that Subagent's own copy, asked for with `subagent`; the list names each one, and a
-/// Subagent the root has already ended whose own log has not settled is settled with the root's
-/// outcome, so the copy shows how it ended. A Subagent the list names that the attach loaded no
-/// Session for keeps the copy the store already held: a store that cannot ask keeps it, and one
-/// that can has it replaced by the reply. A copy that is not a delegated Session of its own id is
-/// skipped, as the children slice would drop it.
-pub(super) fn install(
-    session: &mut Session,
-    held: Vec<Session>,
-    listed: &[ListedSubagent],
-    loaded: Vec<ChildSnapshot>,
-) -> Followed {
-    let carried: Vec<Uuid> = loaded.iter().map(|child| child.session_id).collect();
-    let mut followed = Followed::new();
-    for copy in held {
-        let id = copy.id();
-        if listed.iter().any(|entry| entry.session_id == id) && !carried.contains(&id) {
-            session.live_mut().put_child(copy);
-            followed.insert(id, Cursor::Following(0));
-        }
-    }
-    for child in loaded {
-        if let Some((id, cursor)) = install_one(session, listed, child) {
-            followed.insert(id, cursor);
-        }
-    }
-    followed
-}
-
-/// Lists one Subagent's Session in `session`, as `install` does.
+/// Lists one Subagent's Session, asked for with `subagent`, in `session` as that Subagent's own
+/// copy, and returns the line it is followed from. A Subagent the root has already ended whose own
+/// log has not settled is settled with the root's outcome, so the copy shows how it ended. A copy
+/// that is not a delegated Session is skipped, as the children slice would drop it.
 pub(super) fn install_one(
     session: &mut Session,
-    listed: &[ListedSubagent],
+    listed: &ListedSubagent,
     child: ChildSnapshot,
-) -> Option<(Uuid, Cursor)> {
+) -> Option<Cursor> {
     let ChildSnapshot {
         session_id,
         seq,
@@ -87,32 +63,22 @@ pub(super) fn install_one(
     }
     let child = settled_by_root(child, listed);
     session.live_mut().put_child(child);
-    Some((session_id, Cursor::Following(seq)))
+    Some(Cursor::Following(seq))
 }
 
 /// `child` with the root's outcome for its Assignment, when the root has ended an Assignment the
 /// copy's own log still holds open. A copy that settled in its own log keeps its outcome.
-fn settled_by_root(child: Session, listed: &[ListedSubagent]) -> Session {
+fn settled_by_root(child: Session, listed: &ListedSubagent) -> Session {
     let Some(delegation) = child.delegation() else {
         return child;
     };
-    if delegation.is_settled() {
+    if delegation.is_settled() || listed.assignment_number != delegation.assignment_number() {
         return child;
     }
-    let ended =
-        listed.iter().find_map(
-            |entry| match (&entry.state, entry.session_id == child.id()) {
-                (ListedState::Ended { outcome }, true)
-                    if entry.assignment_number == delegation.assignment_number() =>
-                {
-                    Some(outcome.clone())
-                }
-                _ => None,
-            },
-        );
-    let Some(outcome) = ended else {
+    let ListedState::Ended { outcome } = &listed.state else {
         return child;
     };
+    let outcome = outcome.clone();
     let mut draft = SessionDraft::new(child);
     draft.apply_certain_decider(|session| {
         session
@@ -156,9 +122,10 @@ impl Remote {
         }
     }
 
-    /// Lists Subagent `id` as running the Assignment `delegation` opened.
+    /// Lists Subagent `id` as running the Assignment `delegation` opened. The Daemon joins it
+    /// without being asked, so one with no copy is loading.
     fn list_as_running(&mut self, id: Uuid, delegation: &DelegationMetadata) {
-        let entry = ListedSubagent {
+        let listed = ListedSubagent {
             session_id: id,
             definition: delegation.definition.clone(),
             label: delegation.label.clone(),
@@ -168,38 +135,44 @@ impl Remote {
                 usage: Default::default(),
             },
         };
-        match self
-            .listed
-            .iter_mut()
-            .find(|listed| listed.session_id == id)
+        let joining = self.child(id).is_none();
+        if self
+            .subagents
+            .iter()
+            .all(|entry| entry.listed.session_id != id)
         {
-            Some(listed) => *listed = entry,
-            None => self.listed.push(entry),
+            Arc::make_mut(&mut self.subagents).push(Subagent {
+                listed: listed.clone(),
+                fetch: Fetch::Idle,
+            });
         }
+        self.update_subagent(id, |entry| {
+            entry.listed = listed;
+            if joining && !matches!(entry.fetch, Fetch::Asking(_)) {
+                entry.fetch = Fetch::Joining;
+            }
+        });
     }
 
-    /// Records the root's end of Subagent `id` in the list, for a Session that arrives after it,
-    /// and returns the Assignment that ended: the one its report names, else the one listed.
+    /// Records the root's end of Subagent `id` in the list, and returns the Assignment that ended:
+    /// the one its report names, else the one listed.
     fn list_as_ended(
         &mut self,
         id: Uuid,
         outcome: &RunOutcome,
         report: Option<u32>,
     ) -> Option<u32> {
-        let Some(listed) = self
-            .listed
-            .iter_mut()
-            .find(|listed| listed.session_id == id)
-        else {
-            return report;
-        };
-        let number = report.unwrap_or(listed.assignment_number);
-        if number == listed.assignment_number {
-            listed.state = ListedState::Ended {
-                outcome: outcome.clone(),
-            };
-        }
-        Some(number)
+        let mut ended = report;
+        self.update_subagent(id, |entry| {
+            let number = report.unwrap_or(entry.listed.assignment_number);
+            ended = Some(number);
+            if number == entry.listed.assignment_number {
+                entry.listed.state = ListedState::Ended {
+                    outcome: outcome.clone(),
+                };
+            }
+        });
+        ended
     }
 
     /// An update of the feed of Session `id`, which is not the root's: a child's if one was
@@ -301,7 +274,7 @@ impl Remote {
     }
 
     /// The listed copy of child `id`.
-    fn child(&self, id: Uuid) -> Option<&Session> {
+    pub(super) fn child(&self, id: Uuid) -> Option<&Session> {
         self.session()
             .live()
             .children()

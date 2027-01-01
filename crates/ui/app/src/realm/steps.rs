@@ -26,7 +26,9 @@ use miso_ui_store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
 };
-use miso_ui_store::ui::{PickerRequest, UiAction, config_open, trust_awaited};
+use miso_ui_store::ui::{
+    PickerRequest, UiAction, config_open, inspected, trust_awaited, usage_context,
+};
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -196,7 +198,10 @@ pub(super) fn observe(
     if settled.review_accepted {
         dispatch_turn(ui, TurnAction::ReviewAccepted);
     }
+    request_subagents(agent, ui);
     agent.borrow_mut().pin_root();
+    // A Subagent with no Session yet can start, end or load without the root moving.
+    agent.borrow_mut().observe_listing();
     // A refused Cancel leaves its turn running, so the hold it set has nothing to wait for.
     if settled.cancel_refused {
         dispatch_turn(ui, TurnAction::Hold(None));
@@ -226,6 +231,19 @@ pub(super) fn observe(
     }
     let previous = observed.replace(session.clone());
     apply(previous.as_ref(), &session, settled, agent, ui, composer)
+}
+
+/// Subagent step: asks for the Session of the Viewed Agent, if the store does not hold it, and
+/// forgets the Context tab's choice once that tab is gone.
+fn request_subagents(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+    let (viewed, choosing) = ui
+        .borrow()
+        .select(|ui| (inspected(ui), usage_context(ui).is_some()));
+    let mut agent = agent.borrow_mut();
+    agent.view_subagent(viewed);
+    if !choosing {
+        agent.choose_subagent(None);
+    }
 }
 
 /// Applies a published root that is not the one last applied, running each named step whose slice

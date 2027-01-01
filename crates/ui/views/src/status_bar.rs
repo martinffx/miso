@@ -33,9 +33,7 @@ pub(crate) fn status_bar_props(
     StatusBarProps {
         model: model_name(&agent, startup_model, ModelId::to_string),
         git,
-        usage: agent
-            .select(|session| session.usage_with_running_subagents())
-            .unwrap_or_default(),
+        usage: agent.usage_with_running_subagents(),
         theme: theme.clone(),
     }
 }

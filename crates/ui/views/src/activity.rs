@@ -95,9 +95,16 @@ fn viewed_activity_props(
     let Some(view) = child(state, id) else {
         return ActivityProps::new(TurnSummary::Idle, false, false, false, false, false, tick);
     };
-    let session = view.session();
-    let own = memo.of(session);
     let notice = ui.borrow().select(|state| state.turn.notice());
+    let Some(session) = view.session() else {
+        // Nothing of an unloaded Session is at work here, but a refusal or a lost Agent shows.
+        let turn = notice
+            .or_else(|| agent_error(state).map(|error| TurnSummary::Error(error.to_string())))
+            .unwrap_or(TurnSummary::Idle);
+        let gone = agent_gone(state);
+        return ActivityProps::new(turn, false, gone, false, false, waits_on_user(state), tick);
+    };
+    let own = memo.of(session);
     let given_up = gave_up(Some(session), &own.summary);
     let turn = match (notice, agent_error(state), own.summary) {
         (Some(notice), _, _) => notice,

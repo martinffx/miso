@@ -11,7 +11,6 @@ use crate::ui::{
     TranscriptMode, UiState, config_open, inspected, list_cursor, modal_picker_open,
     permissions_open, project_servers_open, transcript_mode, trust_open,
 };
-use miso_core::types::Session;
 use miso_core::view_state::ListCursor;
 
 /// Which prompt is on screen.
@@ -137,7 +136,7 @@ pub(crate) fn shown_prompt(
 /// or the highlighted one whatever its state. The one rule that drawing, navigation and the
 /// Screen agree on.
 pub fn listed(view: &ChildView, viewed: Option<uuid::Uuid>, cursor: Option<ListCursor>) -> bool {
-    let id = view.session().id();
+    let id = view.id();
     view.outcome().is_none() || viewed == Some(id) || cursor == Some(ListCursor::Child(id))
 }
 
@@ -155,13 +154,12 @@ fn shows_list(agent: &AgentState, viewed: Option<uuid::Uuid>, cursor: Option<Lis
     any_child(agent, |view| listed(view, viewed, cursor))
 }
 
-/// Selector: the Screen for the published Session (`None` before the first publish), the child
-/// being viewed, whether the permissions panel is open, the shown prompt, whether a
+/// Selector: the Screen for the child being viewed, which `lists` says the root still has, whether the permissions panel is open, the shown prompt, whether a
 /// Modal picker is open, whether the Agent List shows and whether it asked for the keys. A
 /// view of a child the Session no longer lists is the root. The permissions panel is drawn
 /// without the list.
 pub(crate) fn screen(
-    session: Option<&Session>,
+    lists: impl Fn(uuid::Uuid) -> bool,
     inspecting: Option<uuid::Uuid>,
     permissions_open: bool,
     prompt: Option<PromptKind>,
@@ -170,7 +168,7 @@ pub(crate) fn screen(
 ) -> Screen {
     let base = match inspecting {
         _ if permissions_open => Base::Permissions,
-        Some(child) if lists_child(session, child) => Base::Subagent(child),
+        Some(child) if lists(child) => Base::Subagent(child),
         _ => Base::Root,
     };
     let agent_list = match (list_shown && base != Base::Permissions, list_asked) {
@@ -206,9 +204,10 @@ pub fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         project_servers_open(ui),
     );
     let viewed = inspected(ui);
+    let lists = |id| child(agent.state(), id).is_some();
     if ui.usage_context.is_some() {
         return Screen {
-            base: Base::UsageContext(viewed.filter(|id| lists_child(agent.root(), *id))),
+            base: Base::UsageContext(viewed.filter(|id| lists(*id))),
             prompt,
             keys: prompt.map_or(Keys::UsageContext, Keys::Prompt),
             agent_list: AgentList::Hidden,
@@ -217,7 +216,7 @@ pub fn current(agent: &AgentStore, ui: &UiState) -> Screen {
     }
     let cursor = highlighted(agent.state(), ui);
     screen(
-        agent.root(),
+        lists,
         viewed,
         permissions_open(ui),
         prompt,
@@ -228,10 +227,6 @@ pub fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         transcript_mode(ui),
         Some(TranscriptMode::Select | TranscriptMode::Find)
     ))
-}
-
-fn lists_child(session: Option<&Session>, child: uuid::Uuid) -> bool {
-    session.is_some_and(|session| session.live().child(child).is_some())
 }
 
 #[cfg(test)]
@@ -286,7 +281,7 @@ mod tests {
 
     #[test]
     fn nothing_open_is_the_root_with_the_composer_keys() {
-        let screen = screen(None, None, false, None, false, NO_LIST);
+        let screen = screen(|_| false, None, false, None, false, NO_LIST);
         assert_eq!(screen.base, Base::Root);
         assert_eq!(screen.prompt, None);
         assert_eq!(screen.keys, Keys::Composer);
@@ -296,18 +291,25 @@ mod tests {
     fn a_prompt_has_the_keys_over_any_base() {
         let approval = Some(PromptKind::Approval);
         assert_eq!(
-            screen(None, None, false, approval, false, NO_LIST).keys,
+            screen(|_| false, None, false, approval, false, NO_LIST).keys,
             Keys::Prompt(PromptKind::Approval)
         );
         assert_eq!(
-            screen(None, None, false, None, false, NO_LIST).keys,
+            screen(|_| false, None, false, None, false, NO_LIST).keys,
             Keys::Composer
         );
     }
 
     #[test]
     fn a_question_over_an_open_permissions_panel_is_one_screen() {
-        let screen = screen(None, None, true, Some(PromptKind::Question), false, NO_LIST);
+        let screen = screen(
+            |_| false,
+            None,
+            true,
+            Some(PromptKind::Question),
+            false,
+            NO_LIST,
+        );
         assert_eq!(screen.base, Base::Permissions);
         assert_eq!(screen.prompt, Some(PromptKind::Question));
         assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
@@ -315,13 +317,13 @@ mod tests {
 
     #[test]
     fn a_modal_picker_has_the_keys_unless_a_prompt_does() {
-        let picker = screen(None, None, false, None, true, NO_LIST);
+        let picker = screen(|_| false, None, false, None, true, NO_LIST);
         assert_eq!(picker.base, Base::Root);
         assert_eq!(picker.keys, Keys::Picker);
 
         let prompt = Some(PromptKind::Approval);
         assert_eq!(
-            screen(None, None, false, prompt, true, NO_LIST).keys,
+            screen(|_| false, None, false, prompt, true, NO_LIST).keys,
             Keys::Prompt(PromptKind::Approval)
         );
     }
@@ -329,7 +331,7 @@ mod tests {
     #[test]
     fn an_inspector_whose_child_is_not_listed_is_the_root() {
         let screen = screen(
-            None,
+            |_| false,
             Some(uuid::Uuid::new_v4()),
             false,
             None,
@@ -342,12 +344,9 @@ mod tests {
 
     #[test]
     fn a_viewed_subagent_has_the_composer_keys_unless_a_prompt_or_modal_does() {
-        let mut session = Session::new();
-        let listed = crate::test_support::child_with_outcome(&session, "general", None);
-        let child = listed.id();
-        session.live_mut().put_child(listed);
+        let child = uuid::Uuid::new_v4();
         let screen =
-            |prompt, modal| screen(Some(&session), Some(child), false, prompt, modal, NO_LIST);
+            |prompt, modal| screen(|id| id == child, Some(child), false, prompt, modal, NO_LIST);
 
         let viewing = screen(None, false);
         assert_eq!(viewing.base, Base::Subagent(child));
@@ -359,11 +358,11 @@ mod tests {
         );
         assert_eq!(screen(None, true).keys, Keys::Picker);
         assert_eq!(
-            super::screen(None, None, false, None, false, NO_LIST).viewed(),
+            super::screen(|_| false, None, false, None, false, NO_LIST).viewed(),
             None
         );
         assert_eq!(
-            super::screen(None, None, true, None, false, NO_LIST).viewed(),
+            super::screen(|_| false, None, true, None, false, NO_LIST).viewed(),
             None
         );
     }
@@ -372,21 +371,21 @@ mod tests {
     fn a_prompt_over_the_root_fills_a_squeezed_frame() {
         for kind in [PromptKind::Approval, PromptKind::Question] {
             let prompt = Some(kind);
-            let root = screen(None, None, false, prompt, false, NO_LIST);
+            let root = screen(|_| false, None, false, prompt, false, NO_LIST);
             assert!(root.prompt_fills_frame(3, 4, 8));
             assert!(!root.prompt_fills_frame(4, 4, 8));
             assert!(
-                !screen(None, None, true, prompt, false, NO_LIST).prompt_fills_frame(0, 4, 8),
+                !screen(|_| false, None, true, prompt, false, NO_LIST).prompt_fills_frame(0, 4, 8),
                 "keeps its bottom band"
             );
         }
-        assert!(!screen(None, None, false, None, false, NO_LIST).prompt_fills_frame(0, 4, 0));
+        assert!(!screen(|_| false, None, false, None, false, NO_LIST).prompt_fills_frame(0, 4, 0));
     }
 
     #[test]
     fn a_plan_review_fills_the_frame_over_every_base_whatever_the_room() {
         let review = Some(PromptKind::PlanReview);
-        let root = screen(None, None, false, review, false, NO_LIST);
+        let root = screen(|_| false, None, false, review, false, NO_LIST);
         let subagent = Screen {
             base: Base::Subagent(uuid::Uuid::new_v4()),
             ..root
@@ -395,7 +394,7 @@ mod tests {
             base: Base::UsageContext(None),
             ..root
         };
-        let permissions = screen(None, None, true, review, false, NO_LIST);
+        let permissions = screen(|_| false, None, true, review, false, NO_LIST);
         for screen in [root, subagent, usage, permissions] {
             assert!(screen.prompt_fills_frame(100, 12, 3), "{:?}", screen.base);
         }
@@ -403,7 +402,7 @@ mod tests {
 
     #[test]
     fn the_agent_list_has_the_keys_only_while_it_shows() {
-        let list = |shown, asked| screen(None, None, false, None, false, (shown, asked));
+        let list = |shown, asked| screen(|_| false, None, false, None, false, (shown, asked));
 
         let focused = list(true, true);
         assert_eq!(focused.keys, Keys::AgentList);
@@ -422,14 +421,14 @@ mod tests {
         let asked = (true, true);
         let approval = Some(PromptKind::Approval);
         assert_eq!(
-            screen(None, None, false, approval, false, asked).keys,
+            screen(|_| false, None, false, approval, false, asked).keys,
             Keys::Prompt(PromptKind::Approval)
         );
         assert_eq!(
-            screen(None, None, false, None, true, asked).keys,
+            screen(|_| false, None, false, None, true, asked).keys,
             Keys::Picker
         );
-        let panel = screen(None, None, true, None, false, asked);
+        let panel = screen(|_| false, None, true, None, false, asked);
         assert_eq!(panel.agent_list, AgentList::Hidden);
         assert_eq!(panel.keys, Keys::Permissions);
     }
@@ -468,7 +467,7 @@ mod tests {
             (true, None, false, NO_LIST, Keys::Permissions),
         ];
         for (permissions, prompt, modal, list, expected) in table {
-            let under = screen(None, None, permissions, prompt, modal, list);
+            let under = screen(|_| false, None, permissions, prompt, modal, list);
             assert_eq!(
                 under.with_transcript_keys(true).keys,
                 expected,
@@ -480,13 +479,10 @@ mod tests {
 
     #[test]
     fn a_viewed_subagent_keeps_the_list_keys_it_asked_for() {
-        let mut session = Session::new();
-        let listed = crate::test_support::child_with_outcome(&session, "general", None);
-        let child = listed.id();
-        session.live_mut().put_child(listed);
+        let child = uuid::Uuid::new_v4();
 
         let screen = screen(
-            Some(&session),
+            |id| id == child,
             Some(child),
             false,
             None,

@@ -27,8 +27,8 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 use uuid::Uuid;
 
-/// The rows `agent_rows` lists, with each child's Session, outcome and figures at `now`, which
-/// is a whole second.
+/// The rows `agent_rows` lists, with each child's name, outcome and, once loaded, Session and
+/// figures at `now`, which is a whole second.
 fn build_rows(
     state: &AgentState,
     viewed: Option<Uuid>,
@@ -43,18 +43,23 @@ fn build_rows(
             let outcome = view.outcome().map(OutcomeKind::from);
             // A message kept for the next Assignment is no run.
             let run = match &outcome {
-                None => CurrentRun::of(session.turns()),
+                None => session.and_then(|session| CurrentRun::of(session.turns())),
                 Some(_) => None,
             };
             let wait = match outcome {
-                None => wait_text(Some(session), now),
+                None => wait_text(session, now),
                 Some(_) => None,
             };
             Some(AgentRow {
                 id,
-                session: session.clone(),
+                definition: view.definition().to_owned(),
+                label: view.label().to_owned(),
+                color: view.color(),
+                session: session.cloned(),
                 outcome,
-                progress: run.map(|run| TurnProgress::of(now, session, run)),
+                progress: session
+                    .zip(run)
+                    .map(|(session, run)| TurnProgress::of(now, session, run)),
                 wait,
             })
         })
@@ -465,7 +470,7 @@ mod tests {
 
         let view = miso_ui_store::agent::child(store.state(), id).unwrap();
         assert!(view.outcome().is_none());
-        assert!(tool_progress_output(view.session(), None).contains_key(&item_id));
+        assert!(tool_progress_output(view.session().expect("loaded"), None).contains_key(&item_id));
     }
 
     #[test]
@@ -482,6 +487,6 @@ mod tests {
         publish_child(&mut fixture, &mut store, child);
 
         let view = miso_ui_store::agent::child(store.state(), id).unwrap();
-        assert!(tool_progress_output(view.session(), None).is_empty());
+        assert!(tool_progress_output(view.session().expect("loaded"), None).is_empty());
     }
 }

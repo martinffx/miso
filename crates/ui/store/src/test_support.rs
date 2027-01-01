@@ -5,8 +5,8 @@ use crate::agent::children_slice;
 use crate::agent::remote::fake::FakeConnection;
 use miso_client::Inbound;
 use miso_client::{
-    Attached, ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage,
-    ServerResult, Snapshot, Update,
+    ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage, ServerResult,
+    Snapshot, Update,
 };
 use miso_core::identity::Same;
 use miso_core::session_log::Seq;
@@ -46,8 +46,8 @@ pub fn answered(id: uuid::Uuid, result: ServerResult) -> Inbound {
 /// A store whose Agent is a fake Daemon connection holding an empty Session: it sees that
 /// Session and sends over `wire`.
 pub fn detached_over(wire: &FakeConnection) -> AgentStore {
-    let attached = Attached::of(Snapshot::of(0, Session::default(), Vec::new()));
-    AgentStore::remote(Box::new(wire.clone()), open_params(), attached)
+    let snapshot = Snapshot::of(0, Session::default(), Vec::new());
+    AgentStore::remote(Box::new(wire.clone()), open_params(), snapshot)
 }
 
 /// A store over a fake Daemon connection nobody reads or answers, for the tests whose Agent
@@ -101,14 +101,18 @@ impl LiveFixture {
         }
     }
 
-    /// A store over the fake connection, attached to the Session as it is now, with each Subagent
-    /// the root lists already loaded: this fixture plays a Daemon that answers no `subagent`.
+    /// A store over the fake connection, attached to the Session as it is now, with each running
+    /// Subagent the root lists already loaded.
     pub fn store(&self) -> AgentStore {
-        let attached = self.attached();
-        for child in &attached.subagents {
-            self.wire.holding_subagent(child.clone());
+        self.hold_subagents();
+        let mut store =
+            AgentStore::remote(Box::new(self.wire.clone()), open_params(), self.snapshot());
+        // Folds the answers for the running Subagents. With none listed, what the test queued
+        // before this store stays queued.
+        if !self.live.session().live().children().is_empty() {
+            store.drain_inbound();
         }
-        AgentStore::remote(Box::new(self.wire.clone()), open_params(), attached)
+        store
     }
 
     /// What the store sent, and a way to answer it.
@@ -252,18 +256,12 @@ impl LiveFixture {
         serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
     }
 
-    /// The Session as an attach answers it: the Snapshot and each Subagent it lists.
-    fn attached(&self) -> Attached {
-        let session = self.live.session().clone();
-        let loaded = session
-            .live()
-            .children()
-            .iter()
-            .map(|(id, child)| ChildSnapshot::of(*id, 0, child.clone(), child.live()))
-            .collect();
-        Attached {
-            snapshot: Box::new(self.snapshot()),
-            subagents: loaded,
+    /// Has the fake connection answer a `subagent` call for each Subagent the root lists.
+    fn hold_subagents(&self) {
+        let session = self.live.session();
+        for (id, child) in session.live().children() {
+            self.wire
+                .holding_subagent(ChildSnapshot::of(*id, 0, child.clone(), child.live()));
         }
     }
 
@@ -290,16 +288,14 @@ impl LiveFixture {
 
     /// Queues the current Session to arrive at the store's next drain, as the answer to an attach.
     /// Each Subagent it lists is held by the fake connection, so the `subagent` calls the store
-    /// then sends for them are answered.
+    /// then sends are answered.
     fn send_snapshot(&mut self) {
         self.seq += 1;
-        let attached = self.attached();
-        for child in &attached.subagents {
-            self.wire.holding_subagent(child.clone());
-        }
+        self.hold_subagents();
+        let snapshot = self.snapshot();
         self.wire.arrive(answered(
             uuid::Uuid::new_v4(),
-            ServerResult::Snapshot(attached.snapshot),
+            ServerResult::Snapshot(Box::new(snapshot)),
         ));
         self.queue_progress();
     }

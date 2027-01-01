@@ -143,6 +143,8 @@ fn a_delivered_child_does_not_reappear_on_a_repeated_settled_snapshot() {
     world.deliver(&settled);
     assert!(!viewport_text(&world).contains("general"));
 
+    // A finished Subagent's Session is only sent again while it is viewed.
+    world.agent.borrow_mut().view_subagent(Some(settled.id()));
     let mut resent = settled;
     resent
         .live_mut()

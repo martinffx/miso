@@ -3,8 +3,8 @@
 use super::DaemonConnection;
 use miso_client::Inbound;
 use miso_client::{
-    Attached, ChildSnapshot, ClientCall, ClientMessage, OpenParams, RpcError, ServerError,
-    ServerMessage, ServerResult, Snapshot,
+    ChildSnapshot, ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage,
+    ServerResult, Snapshot,
 };
 use std::collections::VecDeque;
 use std::io;
@@ -17,7 +17,7 @@ struct Wire {
     sent: Vec<ClientMessage>,
     stopped: bool,
     /// What the next reconnects answer, and the opens they were asked for.
-    reconnecting: VecDeque<Result<(Attached, Option<semver::Version>), String>>,
+    reconnecting: VecDeque<Result<(Snapshot, Option<semver::Version>), String>>,
     reopened: Vec<OpenParams>,
     /// Each Subagent this fake Daemon holds, by id: a `subagent` call for one is answered at
     /// once, so a store that asks for the Subagents an attach listed never waits.
@@ -45,16 +45,11 @@ impl FakeConnection {
         self.wire().sent.clone()
     }
 
-    /// Makes the next reconnect answer `answer`: the root and each Subagent it had loaded.
+    /// Makes the next reconnect answer `answer`: the root, which lists its Subagents.
     pub fn reconnects_with(&self, answer: Result<Snapshot, String>) {
         self.wire()
             .reconnecting
-            .push_back(answer.map(|snapshot| (Attached::of(snapshot), None)));
-    }
-
-    /// Makes the next reconnect answer `attached`, the root with its Subagents' Sessions.
-    pub fn reconnects_attached(&self, attached: Attached) {
-        self.wire().reconnecting.push_back(Ok((attached, None)));
+            .push_back(answer.map(|snapshot| (snapshot, None)));
     }
 
     /// Makes the next reconnect answer `answer` on a Daemon built as `version`.
@@ -65,7 +60,7 @@ impl FakeConnection {
     ) {
         self.wire()
             .reconnecting
-            .push_back(answer.map(|snapshot| (Attached::of(snapshot), Some(version))));
+            .push_back(answer.map(|snapshot| (snapshot, Some(version))));
     }
 
     /// The opens each reconnect was asked for, oldest first.
@@ -121,7 +116,7 @@ impl DaemonConnection for FakeConnection {
         self.wire().arriving.drain(..).collect()
     }
 
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
         let mut wire = self.wire();
         wire.reopened.push(open.clone());
         match wire.reconnecting.pop_front() {

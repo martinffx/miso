@@ -485,7 +485,7 @@ mod tests {
             *stores.agent.borrow_mut() = AgentStore::remote(
                 Box::new(wire.clone()),
                 miso_ui_store::test_support::open_params(),
-                miso_client::Attached::of(snapshot),
+                snapshot,
             );
             let mut rx = miso_ui_store::test_support::ActionReceiver::over(wire);
             stores.composer.borrow_mut().edit("/yolo", 5);
@@ -537,11 +537,7 @@ mod tests {
             env: Default::default(),
         };
         let (stores, _rx) = stores();
-        *stores.agent.borrow_mut() = AgentStore::remote(
-            Box::new(wire.clone()),
-            open,
-            miso_client::Attached::of(snapshot),
-        );
+        *stores.agent.borrow_mut() = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
         stores.composer.borrow_mut().edit("/restart", 8);
 
         assert!(send(&stores, "/restart"));
@@ -582,11 +578,7 @@ mod tests {
             env: Default::default(),
         };
         let (stores, _rx) = stores();
-        *stores.agent.borrow_mut() = AgentStore::remote(
-            Box::new(wire.clone()),
-            open,
-            miso_client::Attached::of(snapshot),
-        );
+        *stores.agent.borrow_mut() = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
         stores.composer.borrow_mut().edit("/exit", 5);
 
         assert!(send(&stores, "/exit"));

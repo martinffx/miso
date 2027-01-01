@@ -24,6 +24,12 @@ fn open(transcript: &mut Transcript, child: uuid::Uuid) {
         .ui
         .borrow_mut()
         .dispatch(UiAction::Inspect(Some(child)));
+    // What the frame does before the draw: asks for the Session and reads the answer.
+    let mut agent = transcript.agent.borrow_mut();
+    agent.view_subagent(Some(child));
+    agent.drain_inbound();
+    agent.pin_root();
+    agent.observe_listing();
 }
 
 #[test]

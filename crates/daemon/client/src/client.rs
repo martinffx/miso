@@ -352,7 +352,8 @@ pub struct Seated {
     pub opened: Opened,
     /// The Session as the Daemon holds it now: what the Client folds updates onto.
     pub snapshot: Box<Snapshot>,
-    /// Each Subagent the Snapshot lists that attached and loaded.
+    /// Each Subagent the Snapshot lists that attached and loaded: none for a Client that asks
+    /// for them itself (`open_with_plan_reviews`).
     pub subagents: Vec<crate::protocol::ChildSnapshot>,
 }
 
@@ -360,17 +361,20 @@ impl Client {
     /// Connects to the Daemon at `target` as at startup (starting one when none is listening),
     /// greets it, opens the Session `open` names and attaches to it.
     pub fn open_session(target: &Target, open: &OpenParams) -> Result<Seated, ConnectError> {
-        Self::open_with_plan_reviews(target, open, false)
+        let (client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
+        Self::seat(client, standing, daemon_version, open, false, true)
     }
 
-    /// Advertise review support only for Clients that render the complete plan.
+    /// As `open_session`, for the terminal UI: it advertises review support only when it renders
+    /// the complete plan, and no Subagent's Session is asked for, as the UI asks for those it
+    /// needs.
     pub fn open_with_plan_reviews(
         target: &Target,
         open: &OpenParams,
         plan_reviews: bool,
     ) -> Result<Seated, ConnectError> {
         let (client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
-        Self::seat(client, standing, daemon_version, open, plan_reviews)
+        Self::seat(client, standing, daemon_version, open, plan_reviews, false)
     }
 
     /// The stored root Sessions of `cwd`, or of every Project without one, newest first: connects
@@ -463,6 +467,16 @@ impl Client {
         }
     }
 
+    /// Attaches to `params.session_id`. The Snapshot lists its Subagents without their Sessions.
+    fn attach_listing(&mut self, params: AttachParams) -> Result<Box<Snapshot>, ConnectError> {
+        match self.call(ClientCall::Attach(params))? {
+            ServerResult::Snapshot(snapshot) => Ok(snapshot),
+            _ => Err(ConnectError::Open(
+                "the daemon answered attach with something else".into(),
+            )),
+        }
+    }
+
     /// Attaches to `params.session_id` and loads every Subagent the Snapshot lists, one `subagent`
     /// call each. Messages that arrive while the load runs are held and put back at the front of
     /// the inbox, so the caller reads them in order once the load is done. A `subagent` call that
@@ -470,11 +484,7 @@ impl Client {
     /// is waited for up to `CALL_PATIENCE`.
     pub fn attach(&mut self, params: AttachParams) -> Result<Attached, ConnectError> {
         let session_id = params.session_id;
-        let ServerResult::Snapshot(snapshot) = self.call(ClientCall::Attach(params))? else {
-            return Err(ConnectError::Open(
-                "the daemon answered attach with something else".into(),
-            ));
-        };
+        let snapshot = self.attach_listing(params)?;
         let mut loader = Loader::new(&snapshot);
         while let Some((id, subagent_id)) = loader.next_request() {
             let call = ClientCall::Subagent(SubagentParams {

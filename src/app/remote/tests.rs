@@ -26,6 +26,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+mod listing;
+
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The fake Daemon is already listening, so nothing is started.
