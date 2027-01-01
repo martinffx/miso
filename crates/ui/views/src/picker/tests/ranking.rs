@@ -3,7 +3,7 @@ use super::*;
 use miso_core::config::ToolLimits;
 
 /// Gives the Picker these Skills, each `(name, description)`.
-fn with_skills(fixture: &mut Fixture, skills: &[(&str, &str)]) {
+pub(super) fn with_skills(fixture: &mut Fixture, skills: &[(&str, &str)]) {
     let root = fixture._root.path().join("described");
     for (name, description) in skills {
         let package = root.join(".agents/skills").join(name);
@@ -21,7 +21,7 @@ fn with_skills(fixture: &mut Fixture, skills: &[(&str, &str)]) {
 }
 
 /// The command each drawn row offers, top first.
-fn offered(fixture: &mut Fixture) -> Vec<String> {
+pub(super) fn offered(fixture: &mut Fixture) -> Vec<String> {
     fixture
         .drawn()
         .lines()

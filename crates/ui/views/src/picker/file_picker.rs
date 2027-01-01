@@ -4,8 +4,10 @@
 use super::{Open, Picker};
 use crate::file_reference::{FileReference, rank_file_references};
 use crate::slash::{PickerItem, PickerState};
+use chrono::Utc;
 use miso_core::definitions::AgentCatalog;
 use miso_core::file_path::is_agent_reference;
+use miso_core::frecency::Scores;
 use miso_core::input_limits::input_fits;
 use miso_ui_store::ui::PickerKind;
 use std::sync::Arc;
@@ -17,6 +19,8 @@ pub(super) struct FilePicker {
     pub(super) at: usize,
     /// The files the search found; none until it finishes.
     pub(super) references: Vec<FileReference>,
+    /// The file Picks, as they were when the Picker opened.
+    scores: Scores,
     /// The draft the Picker last read; another one is an edit to take the query from.
     pub(super) synced: Arc<str>,
 }
@@ -26,6 +30,7 @@ pub(super) fn file_items(
     references: &[FileReference],
     catalog: Option<&AgentCatalog>,
     query: &str,
+    scores: &Scores,
 ) -> Vec<PickerItem> {
     let mut ranked = catalog
         .into_iter()
@@ -40,16 +45,20 @@ pub(super) fn file_items(
         })
         .collect::<Vec<_>>();
     ranked.extend(
-        rank_file_references(references, query.strip_prefix("./").unwrap_or(query))
-            .into_iter()
-            .map(|file| {
-                let value = if is_agent_reference(&file.path, catalog) {
-                    format!("./{}", file.path)
-                } else {
-                    file.path.clone()
-                };
-                PickerItem::new(value, file.path, "file")
-            }),
+        rank_file_references(
+            references,
+            query.strip_prefix("./").unwrap_or(query),
+            scores,
+        )
+        .into_iter()
+        .map(|file| {
+            let value = if is_agent_reference(&file.path, catalog) {
+                format!("./{}", file.path)
+            } else {
+                file.path.clone()
+            };
+            PickerItem::new(value, file.path, "file")
+        }),
     );
     ranked
 }
@@ -59,7 +68,7 @@ impl FilePicker {
     pub(super) fn rebuild(&mut self, query: &str, catalog: Option<&AgentCatalog>) {
         let mut state = PickerState::new(
             PickerKind::Files,
-            file_items(&self.references, catalog, query),
+            file_items(&self.references, catalog, query, &self.scores),
         );
         state.set_query(query);
         self.state = state;
@@ -131,12 +140,17 @@ impl Picker {
         }
         // The Daemon scans the root's Workspace Root.
         self.agent.borrow_mut().search_files();
-        let mut items = file_items(&[], self.catalog.as_deref(), "");
+        let scores = match &self.startup.picks {
+            Some(picks) => picks.files.scores(Utc::now()),
+            None => Scores::default(),
+        };
+        let mut items = file_items(&[], self.catalog.as_deref(), "", &scores);
         items.push(PickerItem::new("", "scanning files", ""));
         self.open = Some(Open::Files(FilePicker {
             state: PickerState::new(PickerKind::Files, items),
             at,
             references: Vec::new(),
+            scores,
             synced: draft,
         }));
     }
@@ -162,12 +176,26 @@ impl Picker {
         }
     }
 
-    /// Replaces the `@` token before the cursor with a reference to `path`.
-    pub(super) fn insert_reference(&mut self, path: &str) {
+    /// Remembers that `row` was accepted, under its workspace-relative path: the label, as the
+    /// value of a file named like an Agent is `./name`. Agents and the scanning row are not files.
+    pub(super) fn record_file_pick(&self, row: &PickerItem) {
+        if let Some(picks) = &self.startup.picks
+            && row.agent_badge.is_none()
+            && !row.value.is_empty()
+        {
+            picks.files.record(&row.label, Utc::now());
+        }
+    }
+
+    /// Replaces the `@` token before the cursor with a reference to `path`, and says whether it
+    /// did.
+    pub(super) fn insert_reference(&mut self, path: &str) -> bool {
         let mut composer = self.composer.borrow_mut();
         let replaced = with_reference(composer.draft(), composer.cursor(), path);
-        if let Some((text, cursor)) = replaced {
-            composer.edit(&text, cursor);
-        }
+        let Some((text, cursor)) = replaced else {
+            return false;
+        };
+        composer.edit(&text, cursor);
+        true
     }
 }

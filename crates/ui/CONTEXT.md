@@ -229,7 +229,7 @@ The answers and per-answer notes the user has entered in a Question Prompt befor
 _Avoid_: Tool Answer, User Item, durable history.
 
 **File Reference**:
-A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, and submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
+A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, listing Agents above files; frecency orders each group of files, and Picks lead them under an empty query. Submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
 Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.
 _Avoid_: User Item, attachment, Provider file part.
 
@@ -296,8 +296,15 @@ _Avoid_: Modal.
 A transient surface, hosted by the Picker, that takes the Composer's place and owns the keys without editing the draft. Code and tests also call it a Modal picker. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint, except when the frame leaves it a single row and it has rows to choose from, which then shows the highlighted choice in place of the title; Esc closes it and the draft returns untouched.
 _Avoid_: Overlay.
 
+**Pick**:
+A row the user accepted in a Composer Picker. Highlighting or previewing a row is not, by itself, one.
+
+**Frecency**:
+How often and how recently something was picked, as one score.
+_Avoid_: recents, popularity. Recent Models is separate and stays ordered by recency alone.
+
 **Command Picker**:
-The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the rows whose name matches, an exact name first, then the query at the start of a word, inside a word, and with gaps; descriptions are searched only when no name matches; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft. A space after `/plan` or the name of a Skill dismisses it and keeps the text, so its arguments are ordinary Composer text.
+The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the rows whose name matches, an exact name first, then the query at the start of a word, inside a word, and with gaps; descriptions are searched only when no name matches; frecency orders each group, and Picks lead an empty query, though `/clear`, `/quit`, `/exit`, `/restart` and `/yolo` never gain it; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft. A space after `/plan` or the name of a Skill dismisses it and keeps the text, so its arguments are ordinary Composer text.
 _Avoid_: Persistent menu, transcript view.
 
 **Help Menu**:

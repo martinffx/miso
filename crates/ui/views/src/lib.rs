@@ -55,7 +55,7 @@ pub use prompt::HELD_KEY_DWELL;
 pub use prompt::{Clock, WallClock, system_clock, system_wall_clock};
 pub use question_prompt::QuestionPrompt;
 pub use slash::catalog::picker_model_name;
-pub use startup::{LoadWarning, PermissionsOverview, StartupSelectionMetadata};
+pub use startup::{LoadWarning, PermissionsOverview, PickStores, StartupSelectionMetadata};
 pub use status_bar::StatusBar;
 pub use submit::send_submission;
 pub use todos::Checklist;

@@ -7,9 +7,11 @@ use crate::ranking::{Row, rank};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
+use chrono::Utc;
 use miso_core::command::registry::{
-    RecognizedSlash, SkillLookup, SlashCommandId, recognize, skill_named_by,
+    RecognizedSlash, SkillLookup, SlashCommandId, lookup, recognize, skill_named_by,
 };
+use miso_core::frecency::Scores;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::composer::CursorPlacement;
 use miso_ui_store::ui::{PickerKind, UiAction};
@@ -39,6 +41,8 @@ pub(super) struct CommandPicker {
     pub(super) preview: Preview,
     /// Every command, in catalogue order; `state` holds the rows for its query.
     pub(super) catalog: Vec<PickerItem>,
+    /// The command Picks, as they were when the Picker opened.
+    scores: Scores,
     /// Values of the built-in rows; every other row is a Skill.
     pub(super) builtins: HashSet<String>,
     /// The draft the Picker last wrote or read; another one is an edit to take the query from.
@@ -66,28 +70,33 @@ impl CommandPicker {
 }
 
 /// The rows of `catalog` for `query`: those whose name matches, best first and then shortest; when
-/// no name does, those whose description contains the query. With no query, all of them as listed.
-fn command_rows(catalog: &[PickerItem], query: &str) -> PickerState {
+/// no name does, those whose description contains the query. Frecency orders each group ahead of
+/// that, so with no query the Picks lead and the rest stay as listed.
+fn command_rows(catalog: &[PickerItem], query: &str, scores: &Scores) -> PickerState {
     let wanted = query.trim().to_lowercase();
-    let items = if wanted.is_empty() {
-        catalog.to_vec()
+    let named = if wanted.is_empty() {
+        Vec::new()
     } else {
         let names = catalog.iter().map(|item| Row {
             name: &item.value,
-            frecency: 0.0,
+            frecency: scores.of(&item.value),
             last: false,
         });
         let length = |at: usize| catalog[at].value.chars().count();
-        let named = rank(query, names, |_| 0, |a, b| length(a).cmp(&length(b)));
-        if named.is_empty() {
-            catalog
-                .iter()
-                .filter(|item| item.description.to_lowercase().contains(&wanted))
-                .cloned()
-                .collect()
-        } else {
-            named.into_iter().map(|at| catalog[at].clone()).collect()
-        }
+        rank(query, names, |_| 0, |a, b| length(a).cmp(&length(b)))
+    };
+    let items = if named.is_empty() {
+        // Every description contains the empty query.
+        let mut described: Vec<PickerItem> = catalog
+            .iter()
+            .filter(|item| item.description.to_lowercase().contains(&wanted))
+            .cloned()
+            .collect();
+        // Stable, so rows picked alike stay in catalogue order.
+        described.sort_by(|a, b| scores.of(&b.value).total_cmp(&scores.of(&a.value)));
+        described
+    } else {
+        named.into_iter().map(|at| catalog[at].clone()).collect()
     };
     let mut state = PickerState::new(PickerKind::Commands, items);
     state.set_query(query);
@@ -176,11 +185,16 @@ impl Picker {
             None => (String::new(), draft.to_string()),
         };
         let catalog = command_catalog(&self.skills);
+        let scores = match &self.startup.picks {
+            Some(picks) => picks.commands.scores(Utc::now()),
+            None => Scores::default(),
+        };
         self.open = Some(Open::Commands(CommandPicker {
-            state: command_rows(&catalog.items, &query),
+            state: command_rows(&catalog.items, &query, &scores),
             rest,
             preview: Preview::Query,
             catalog: catalog.items,
+            scores,
             builtins: catalog.builtins,
             synced: Arc::from(""),
         }));
@@ -247,7 +261,7 @@ impl Picker {
         if let Some(Open::Commands(picker)) = self.open.as_mut() {
             // The same query keeps the rows, and so the highlight.
             if query != picker.state.query() {
-                picker.state = command_rows(&picker.catalog, &query);
+                picker.state = command_rows(&picker.catalog, &query, &picker.scores);
             }
             picker.preview = Preview::Query;
         }
@@ -265,7 +279,23 @@ impl Picker {
         }
     }
 
+    /// Remembers that `row` was accepted. The built-ins that end or replace what is running, or
+    /// drop its prompts, never gain frecency. A Skill of one of their names has its own row name.
+    fn record_command_pick(&self, row: &PickerItem) {
+        use SlashCommandId::{Clear, Exit, Quit, Restart, Yolo};
+        let disruptive = lookup(&row.value)
+            .is_some_and(|command| matches!(command.id, Clear | Quit | Exit | Restart | Yolo));
+        if let Some(picks) = &self.startup.picks
+            && !disruptive
+        {
+            picks.commands.record(&row.value, Utc::now());
+        }
+    }
+
     pub(super) fn select_command(&mut self, picker: CommandPicker) {
+        if let Some(row) = picker.state.selected_item() {
+            self.record_command_pick(row);
+        }
         match picker.choice() {
             Choice::Insert(token) => {
                 let (text, _) = compose(&token, &picker.rest);
