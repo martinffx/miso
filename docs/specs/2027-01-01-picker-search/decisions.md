@@ -19,3 +19,9 @@ What changed from the approved design and plan, and why.
 - **Answer:** None of that round's findings are used. A new full round runs, and `docs/usage.md` is read only in line ranges that pass the screen.
 - **Why:** The review rules void a round when the screen blocks any read. The diagnostic was `stdout:1150: credential assignment`, on `docs/usage.md` at the merge base. That line is an example on `main` whose whole value is a quoted environment-variable placeholder, and this branch does not touch it. The branch's diff, each commit's patch and the commit log pass the screen. The same turn had also run a few listing commands outside the screen, and the coordinator had skipped the Triage and Scout steps.
 - **Source:** Resolver, in bounds: review rounds have no cap, and nothing bypassed the screen.
+
+## Review round 2: the secret screen stopped a second reviewer, so reviewers now read a filtered copy
+
+- **Answer:** Round 2 is void too, and a full new round runs. Its reviewers read a copy of HEAD and the merge base kept outside the repository. In that copy, every line the screen's own rules block is replaced by a marker (79 lines in 36 files at each revision). Every command still goes through the unchanged screen. After that round closes, claims from the voided rounds that it did not raise are checked again from scratch. This replaces "None of that round's findings are used" for that step only.
+- **Why:** The list of lines to avoid named 13 of the 79, and a broad search can hit any of them. The withheld lines are placeholders, test fixtures and type names already on `main`. This branch changes none of them.
+- **Source:** Resolver, in bounds: the screen still runs on everything, and no gate is skipped.
