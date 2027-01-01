@@ -1,0 +1,112 @@
+mod support;
+
+use miso_core::project::ClientEnv;
+use miso_provider_acp::AcpClient;
+use std::fs;
+use support::Agent;
+
+#[tokio::test]
+async fn launches_in_the_workspace_and_leaves_default_to_the_agent() {
+    let agent = Agent::new();
+    let client = agent.start("ok", "default").await.unwrap();
+    let conversation = client.conversation();
+    assert_eq!(conversation.session_id.as_str(), "external");
+    assert_eq!(conversation.capabilities.models, ["one", "two"]);
+    assert_eq!(
+        conversation.capabilities.current_model.as_deref(),
+        Some("one")
+    );
+    assert!(conversation.capabilities.load);
+    assert!(conversation.capabilities.resume);
+    client.close().await;
+    assert_eq!(
+        fs::read_to_string(agent.cwd().join("argv")).unwrap(),
+        "$(touch injected) * ' literal"
+    );
+    assert!(!agent.cwd().join("injected").exists());
+    let requests = agent.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["method"], "initialize");
+    assert_eq!(requests[0]["params"]["protocolVersion"], 1);
+    assert_eq!(requests[1]["method"], "session/new");
+    assert_eq!(requests[1]["params"]["cwd"], agent.cwd().to_str().unwrap());
+    assert_eq!(requests[1]["params"]["mcpServers"], serde_json::json!([]));
+    assert!(agent.cwd().join("eof").exists());
+    agent.reaped();
+}
+
+#[tokio::test]
+async fn only_sets_an_advertised_model_and_checks_the_confirmation() {
+    let agent = Agent::new();
+    let client = agent.start("changed", "two").await.unwrap();
+    assert_eq!(
+        client.conversation().capabilities.current_model.as_deref(),
+        Some("two")
+    );
+    client.close().await;
+    let requests = agent.requests();
+    assert_eq!(requests[2]["method"], "session/set_config_option");
+    assert_eq!(
+        requests[2]["params"],
+        serde_json::json!({"sessionId":"external","configId":"picker","value":"two"})
+    );
+
+    for (scenario, model, count) in [
+        ("ok", "absent", 2),
+        ("plain", "two", 2),
+        ("ignored", "two", 3),
+    ] {
+        let agent = Agent::new();
+        let err = agent.start(scenario, model).await.err().unwrap();
+        assert!(err.contains("model"), "{err}");
+        assert_eq!(agent.requests().len(), count);
+        agent.reaped();
+    }
+}
+
+#[tokio::test]
+async fn reports_the_cli_and_stops_without_printing_diagnostics_or_retrying() {
+    for (scenario, count) in [
+        ("exit", 1),
+        ("wrong-id", 1),
+        ("malformed", 1),
+        ("version", 1),
+        ("blank", 2),
+        ("login", 2),
+    ] {
+        let agent = Agent::new();
+        let err = agent.start(scenario, "default").await.err().unwrap();
+        assert!(err.contains("sh"), "{err}");
+        assert!(!err.contains("private"), "{err}");
+        if scenario == "login" {
+            assert!(err.contains("sign in"), "{err}");
+        }
+        assert_eq!(agent.requests().len(), count);
+        agent.reaped();
+    }
+}
+
+#[tokio::test]
+async fn reaps_an_agent_that_ignores_eof() {
+    let agent = Agent::new();
+    let client = agent.start("stuck", "default").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), client.close())
+        .await
+        .expect("shutdown hung");
+    agent.reaped();
+}
+
+#[tokio::test]
+async fn identifies_a_missing_executable() {
+    let agent = Agent::new();
+    let error = AcpClient::start(
+        &agent.profile("missing-cli"),
+        agent.cwd(),
+        &ClientEnv::default(),
+        "default",
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.contains("missing-cli"), "{error}");
+}
