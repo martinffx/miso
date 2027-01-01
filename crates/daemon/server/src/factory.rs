@@ -332,6 +332,24 @@ pub(crate) fn credential_status(
 impl Providers for ProviderPool {
     type Provider = Arc<ActiveProvider>;
 
+    fn start_acp_child(
+        &self,
+        model: &miso_core::config::ModelId,
+        workspace: &Path,
+        env: &miso_core::project::ClientEnv,
+    ) -> Option<ProviderFuture<'_, Box<dyn miso_core::acp::AcpClient>>> {
+        let profile = self.table().acp(&model.provider())?.clone();
+        let workspace = workspace.to_owned();
+        let env = env.clone();
+        let model = model.model().to_owned();
+        Some(Box::pin(async move {
+            let client = miso_provider_acp::AcpClient::start(&profile, &workspace, &env, &model)
+                .await
+                .map_err(ProviderError::Internal)?;
+            Ok(Box::new(client) as Box<dyn miso_core::acp::AcpClient>)
+        }))
+    }
+
     fn get(&self, provider: ProviderId) -> ProviderFuture<'_, Self::Provider> {
         Box::pin(async move { ProviderPool::get(self, &provider).await })
     }

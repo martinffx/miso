@@ -29,6 +29,17 @@ pub trait Providers: Send + Sync {
     /// The provider for `provider`, built (and its credential resolved) if need be.
     fn get(&self, provider: ProviderId) -> ProviderFuture<'_, Self::Provider>;
 
+    /// Resolve the profile now, before native credential lookup. Only polling the returned
+    /// future launches the CLI, after the Agent has checked the Subagent's restrictions.
+    fn start_acp_child(
+        &self,
+        _model: &crate::config::ModelId,
+        _workspace: &std::path::Path,
+        _env: &crate::project::ClientEnv,
+    ) -> Option<ProviderFuture<'_, Box<dyn crate::acp::AcpClient>>> {
+        None
+    }
+
     /// `provider`'s local Credential status.
     fn credential_status(&self, provider: &ProviderId) -> CredentialStatus;
 

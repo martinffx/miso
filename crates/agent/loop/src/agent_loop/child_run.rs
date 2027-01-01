@@ -25,6 +25,68 @@ use miso_tools::{SharedAdmission, ToolRegistry};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// One external Assignment. The CLI keeps its instructions and tools. Main sees the
+/// same streamed Session, durable result and request replies as for a native child.
+pub(crate) async fn external_child(
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    client: Box<dyn miso_core::acp::AcpClient>,
+    mut live: LiveSession,
+    prompt: String,
+    handoff: ChildHandoff,
+) -> Result<Session, AgentError> {
+    let result = run_external(&mut live, &*client, prompt, &mut commands, &handoff).await;
+    live.finish_request();
+    handoff
+        .servicing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    commands.close();
+    while let Some(command) = commands.recv().await {
+        super::root_subagents::answer_drained(command, &live, Some(&handoff));
+    }
+    live.change(|draft| {
+        draft.emit(miso_core::types::LiveChange::ExternalPermissions(
+            Arc::default(),
+        ))
+    });
+    let saved = ChildRun::default()
+        .commit_outcome(&mut live, result.as_ref().err())
+        .await;
+    client.close().await;
+    let session = live.session().clone();
+    let closed = live.close().await;
+    saved?;
+    closed.map_err(|error| AgentError::Other(error.to_string()))?;
+    Ok(session)
+}
+
+async fn run_external(
+    live: &mut LiveSession,
+    client: &dyn miso_core::acp::AcpClient,
+    text: String,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    handoff: &ChildHandoff,
+) -> Result<(), AgentError> {
+    live.change(SessionDraft::start_assistant_turn)?;
+    live.last_saved()
+        .await
+        .map_err(|error| AgentError::Other(error.to_string()))?;
+    let end = super::acp::prompt(
+        live,
+        client,
+        text,
+        &Default::default(),
+        commands,
+        &mut None,
+        Some(handoff),
+    )
+    .await
+    .map_err(AgentError::Other)?;
+    if matches!(end, super::acp::End::Finished) {
+        live.change(super::assistant_turns::finalize)?;
+    }
+    Ok(())
+}
+
 /// Starts one fresh delegated assignment and returns only after its terminal outcome is applied
 /// to its Session. The child's record is saved by its Live Session, last when that is dropped.
 /// Test support: production goes through `child_task_with_handoff`.
@@ -318,6 +380,14 @@ impl ChildRun {
         }
         let drained = work.drain(live).await;
         let failure = result.as_ref().err().or(drained.as_ref().err());
+        self.commit_outcome(live, failure).await
+    }
+
+    async fn commit_outcome(
+        &self,
+        live: &mut LiveSession,
+        failure: Option<&AgentError>,
+    ) -> Result<(), AgentError> {
         let outcome = self.settle(live.session(), failure);
         let cause = if failure.is_some() || self.provider_failure.is_some() {
             InterruptCause::ProviderFailure
