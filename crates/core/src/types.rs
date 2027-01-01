@@ -101,6 +101,13 @@ pub type TurnId = Uuid;
 /// Unique identifier for a durable assistant item.
 pub type ItemId = Uuid;
 
+/// Turns in order, shared between the versions of what holds them.
+pub type Turns = imbl::Vector<Arc<Turn>>;
+
+pub type Todos = imbl::Vector<super::todo::TodoItem>;
+
+pub type Restorations = imbl::Vector<RestoredUserTurn>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     kind: SessionKind,

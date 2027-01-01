@@ -28,6 +28,10 @@ _Avoid_: Model, global state.
 The Turns of a Session from the earliest unsettled one to the last, or the last Turn alone when none is unsettled. A Turn is unsettled while it can still change, and so is every Turn of the Current Run, which keeps the prompt being answered, queued messages and open tools in the live end. Only a change there is new activity.
 _Avoid_: tail, latest turns.
 
+**Window**:
+The part of a Session's Turns that a Client holds, with the Session's state. It always holds the Live end, says where Turns are missing, and drops those not used for a while. It is never the whole Session and cannot stand for one.
+_Avoid_: partial Session, page, viewport.
+
 **Agent Link**:
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 

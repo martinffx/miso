@@ -23,7 +23,7 @@ pub use replicas::{Answered, Gap, Replicas, Subagent, Work};
 pub use waiting::Waiting;
 
 #[cfg(test)]
-mod assemble_tests;
+pub(crate) mod assemble_tests;
 #[cfg(test)]
 mod loading_tests;
 #[cfg(test)]

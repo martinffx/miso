@@ -120,3 +120,8 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** The Daemon's answer counts for a turn that was settled when Find asked and has not changed since. Every other turn is counted in the UI with the same counting code. So no match counts twice and no further request is needed.
 - **Cancel:** The protocol has no cancel message. On leaving, the UI sends a `find` for a nil Session ID, which ends the running search and is refused without reading anything.
+
+## T18: a Window combines replies and updates by T15's rule
+
+- **Answer:** The plan says updates that arrive during a request apply to its turns when newer than the reply. That predates T15. A Window uses T15's rule and shares its code: a reply already includes every update sent before it.
+- **Around a far turn:** a reply that touches nothing held replaces the other older ranges, because their order is unknown.

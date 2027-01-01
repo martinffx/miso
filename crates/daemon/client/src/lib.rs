@@ -7,6 +7,7 @@ mod follow;
 mod protocol;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
+mod window;
 
 pub use client::hello::{Standing, Started, StopOutcome, Target};
 pub use client::{
@@ -25,6 +26,7 @@ pub use protocol::{
     SessionEntry, SessionsParams, ShutdownParams, Snapshot, TurnRange, TurnsParams, TurnsReply,
     Unfollowable, Update, Writer, progress,
 };
+pub use window::Window;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;
