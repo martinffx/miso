@@ -40,10 +40,10 @@ use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 type Pending = Pin<Box<dyn Future<Output = Step> + Send>>;
 
 /// A follow's generation for one Subagent: a step or an attachment of an older one is dropped.
-type Token = u64;
+type Generation = u64;
 
-/// The root's token, which never changes: the root is never taken over.
-const ROOT_TOKEN: Token = 0;
+/// The root's generation, which never changes: the root is never taken over.
+const ROOT_GENERATION: Generation = 0;
 
 /// What one read of a feed found.
 enum Read {
@@ -59,14 +59,14 @@ enum Step {
     /// A feed was read; its attachment comes back to be read again.
     Feed {
         id: Uuid,
-        token: Token,
+        generation: Generation,
         attachment: Attachment,
         read: Read,
     },
     /// A Subagent `ChildStarted` announced has been caught up, or could not be.
     Joined {
         id: Uuid,
-        token: Token,
+        generation: Generation,
         caught: Option<Caught>,
     },
 }
@@ -81,7 +81,7 @@ struct Caught {
 /// A Subagent the Server follows.
 #[derive(Clone, Copy)]
 struct Following {
-    token: Token,
+    generation: Generation,
     /// The Assignment its feed was on when the follow attached, which `ChildEnded` of an earlier
     /// one does not end.
     assignment: Option<u32>,
@@ -110,7 +110,7 @@ pub(super) struct Follow {
     /// `ChildStarted`.
     announced: HashMap<Uuid, u32>,
     /// The next generation to hand a Subagent's follow.
-    next_token: Token,
+    next_generation: Generation,
     held: Option<Held>,
     /// `Lagged` or `Closed` was sent: nothing more is followed.
     stopped: bool,
@@ -127,7 +127,7 @@ impl Follow {
             pending: FuturesUnordered::new(),
             running: HashMap::new(),
             announced: HashMap::new(),
-            next_token: 1,
+            next_generation: 1,
             held: None,
             stopped: false,
         }
@@ -155,46 +155,52 @@ impl Follow {
 
     /// Follows the feed `attachment` started, of the root or of a running Subagent.
     pub(super) fn watch(&mut self, attachment: Attachment) {
-        let token = match attachment.session_id {
-            id if id == self.root => ROOT_TOKEN,
+        let generation = match attachment.session_id {
+            id if id == self.root => ROOT_GENERATION,
             id => match self.running.get(&id) {
-                Some(following) => following.token,
+                Some(following) => following.generation,
                 None => return,
             },
         };
-        self.follow(token, attachment);
+        self.follow(generation, attachment);
     }
 
-    /// Follows `attachment` as the generation `token` of its Session, recording the Assignment a
+    /// Follows `attachment` as `generation` of its Session, recording the Assignment a
     /// Subagent is on. An attachment of a generation the Server has left is dropped.
-    fn follow(&mut self, token: Token, attachment: Attachment) {
+    fn follow(&mut self, generation: Generation, attachment: Attachment) {
         let id = attachment.session_id;
         if id != self.root {
             let assignment = attachment.assignment_number;
             match self.running.get_mut(&id) {
-                Some(following) if following.token == token => following.assignment = assignment,
+                Some(following) if following.generation == generation => {
+                    following.assignment = assignment
+                }
                 _ => return,
             }
             self.release_end(id);
         }
-        self.read(id, token, attachment);
+        self.read(id, generation, attachment);
     }
 
-    fn read(&mut self, id: Uuid, token: Token, mut attachment: Attachment) {
+    fn read(&mut self, id: Uuid, generation: Generation, mut attachment: Attachment) {
         self.pending.push(Box::pin(async move {
             let read = attachment.recv().await.into();
             Step::Feed {
                 id,
-                token,
+                generation,
                 attachment,
                 read,
             }
         }));
     }
 
-    /// Whether `token` is still the generation followed for `id`. The root is never taken over.
-    fn current(&self, id: Uuid, token: Token) -> bool {
-        id == self.root || self.running.get(&id).is_some_and(|f| f.token == token)
+    /// Whether `generation` is still the one followed for `id`. The root is never taken over.
+    fn current(&self, id: Uuid, generation: Generation) -> bool {
+        id == self.root
+            || self
+                .running
+                .get(&id)
+                .is_some_and(|f| f.generation == generation)
     }
 
     /// The next message, or `None` when nothing is followed any more. Cancel safe: a step is
@@ -211,8 +217,12 @@ impl Follow {
 
     fn apply(&mut self, step: Step) {
         match step {
-            Step::Joined { id, token, caught } => {
-                if !self.current(id, token) {
+            Step::Joined {
+                id,
+                generation,
+                caught,
+            } => {
+                if !self.current(id, generation) {
                     return;
                 }
                 let Some(Caught { lines, attachment }) = caught else {
@@ -233,31 +243,37 @@ impl Follow {
                             let change = LiveChange::ContextBreakdown(Some(details));
                             self.send(id, Update::Live { after_seq, change });
                         }
-                        self.follow(token, attachment);
+                        self.follow(generation, attachment);
                     }
                     None => self.child_done(id),
                 }
             }
             Step::Feed {
                 id,
-                token,
+                generation,
                 attachment,
                 read,
             } => {
-                if !self.current(id, token) {
+                if !self.current(id, generation) {
                     return;
                 }
                 match read {
                     Read::Lagged => self.stop_with(Update::Lagged),
                     Read::Closed if id == self.root => self.stop_with(Update::Closed),
                     Read::Closed => self.child_done(id),
-                    Read::Update(update) => self.forward(id, token, attachment, update),
+                    Read::Update(update) => self.forward(id, generation, attachment, update),
                 }
             }
         }
     }
 
-    fn forward(&mut self, id: Uuid, token: Token, attachment: Attachment, update: SessionUpdate) {
+    fn forward(
+        &mut self,
+        id: Uuid,
+        generation: Generation,
+        attachment: Attachment,
+        update: SessionUpdate,
+    ) {
         let mut ended = None;
         if id == self.root
             && let SessionUpdate::Live { change, .. } = &update
@@ -291,7 +307,7 @@ impl Follow {
             }
             None => {
                 self.outbox.push_back(message);
-                self.read(id, token, attachment);
+                self.read(id, generation, attachment);
             }
         }
     }
@@ -314,11 +330,11 @@ impl Follow {
         if self.running.contains_key(&child) {
             return;
         }
-        let token = self.token();
+        let generation = self.generation();
         self.running.insert(
             child,
             Following {
-                token,
+                generation,
                 assignment: None,
             },
         );
@@ -326,17 +342,17 @@ impl Follow {
         self.pending.push(Box::pin(async move {
             Step::Joined {
                 id: child,
-                token,
+                generation,
                 caught: catch_up(feed, &store, root, child).await,
             }
         }));
     }
 
     /// A fresh generation for one Subagent's follow.
-    fn token(&mut self) -> Token {
-        let token = self.next_token;
-        self.next_token += 1;
-        token
+    fn generation(&mut self) -> Generation {
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        generation
     }
 
     /// Stops following `child`, and sends the root's `ChildEnded` that waited for it.
@@ -356,7 +372,7 @@ impl Follow {
             && let Some(Held { ended, root, .. }) = self.held.take()
         {
             self.outbox.push_back(ended);
-            self.read(self.root, ROOT_TOKEN, root);
+            self.read(self.root, ROOT_GENERATION, root);
         }
     }
 
@@ -397,35 +413,35 @@ impl Follow {
             return Ok(snapshot);
         };
         let (attachment, seq, session) = attach_snapshot(&feed).await?;
-        let token = self.take_over(child);
+        let generation = self.take_over(child);
         for update in progress(&session, seq) {
             self.send(child, update);
         }
         // A running Subagent's live state is its own: the root's copy is older.
         let live = session.live().clone();
         let snapshot = ChildSnapshot::of(child, seq, *session, &live);
-        self.follow(token, attachment);
+        self.follow(generation, attachment);
         Ok(snapshot)
     }
 
     /// Takes the follow of `child` over: a fresh generation, and the messages already queued for it
     /// dropped, because the answer's Snapshot is newer than they are.
-    fn take_over(&mut self, child: Uuid) -> Token {
+    fn take_over(&mut self, child: Uuid) -> Generation {
         self.outbox.retain(|message| {
             !matches!(
                 message,
                 ServerMessage::SessionUpdate { session_id, .. } if *session_id == child
             )
         });
-        let token = self.token();
+        let generation = self.generation();
         self.running.insert(
             child,
             Following {
-                token,
+                generation,
                 assignment: None,
             },
         );
-        token
+        generation
     }
 }
 
