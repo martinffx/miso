@@ -22,15 +22,15 @@
 //!   open until its continuation finishes, which cannot happen before the announcement.
 //!
 //! How it ended is read from the last Assistant Turn once the Session has settled, because steering
-//! also leaves Interrupted turns. An Interrupted last turn is `cancelled` when a request that is
-//! none of our prompts (a Cancel, by us or another Client) interrupted it, unless that request
-//! also decided or answered a call that waited: that is steering, in one commit with the
-//! interrupt. A stream that fails or ends after it was taken up interrupts the turn with no
-//! request behind it, and reports its error, if any, in a later commit: that is a failure, and
-//! the error ends the prompts it stopped when it arrives (`errored`); with none, its reason is
-//! waited for until `quiet`. The same holds for a User Turn or Delegated Result that falls back
-//! from Submitting to the queue: it no longer holds the prompt, nor any prompt whose own turn is
-//! Ready, for the loop gave up starting it.
+//! also leaves Interrupted turns: the turn's recorded cause tells a stop from steering. An
+//! Interrupted last turn is `cancelled` when a request that is none of our prompts (a Cancel, by
+//! us or another Client) interrupted it with the user's stop as the cause, or when steering did
+//! and the user stopped the Session before the next reply began. A stream that fails or ends after
+//! it was taken up interrupts the turn with no request behind it, and reports its error, if any, in
+//! a later commit: that is a failure, and the error ends the prompts it stopped when it arrives
+//! (`errored`); with none, its reason is waited for until `quiet`. The same holds for a User Turn
+//! or Delegated Result that falls back from Submitting to the queue: it no longer holds the prompt,
+//! nor any prompt whose own turn is Ready, for the loop gave up starting it.
 //!
 //! A fresh Snapshot (after a lag or a lost Daemon) shows turns whose lines were not seen: a prompt
 //! that has claimed no item is matched to the new user item with its text. After a lag the same loop
@@ -50,8 +50,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use self::read::{
-    decided_between, delivery, interrupted_between, last_assistant_after, last_assistant_id,
-    latest_turn, settled, taken_up, took_up_between, user_turn, wording,
+    delivery, last_assistant_after, last_assistant_id, latest_turn, settled, stopped_between,
+    taken_up, took_up_between, user_turn, wording,
 };
 
 use super::UserKey;
@@ -71,7 +71,8 @@ pub const REASON_GRACE: Duration = Duration::from_millis(300);
 const CALL_FAILED: &str = "the model call failed before it started";
 const ENDED_EARLY: &str = "the model's response ended early";
 const NOT_PREPARED: &str = "the message could not be prepared";
-const NOT_CONTINUED: &str = "the work a restart cut off was ended";
+const NOT_CONTINUED: &str =
+    "the Mode it ran in is not available, so the work a restart cut off was ended";
 
 /// How a prompt ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,12 +389,7 @@ impl PromptCalls {
             line.request_id
                 .is_some_and(|id| !self.requests.contains(&id))
         });
-        // A decision or an answer that settled the last call of a turn ends it as steering, in one
-        // commit with the interrupt: that is not a Cancel, which cancels what waits.
-        if cancel
-            && !decided_between(before, after)
-            && let Some(turn) = interrupted_between(before, after)
-        {
+        if cancel && let Some(turn) = stopped_between(before, after) {
             self.cancelled.insert(turn);
             // It stops the prompts that were taken up, and not those still queued behind.
             for prompt in &mut self.open {
@@ -745,7 +741,11 @@ impl PromptCalls {
         }
         match last_assistant_after(root, first) {
             Some((id, TurnStatus::Interrupted)) => {
-                self.stopped(self.cancelled.contains(&id), ENDED_EARLY)
+                // Or steering ended its turn, and the user stopped the Session before the next
+                // reply began.
+                let by_cancel =
+                    self.cancelled.contains(&id) || root.continuation() == Continuation::Stopped;
+                self.stopped(by_cancel, ENDED_EARLY)
             }
             _ => Verdict::Done(Answer::Finished),
         }

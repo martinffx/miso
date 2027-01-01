@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use miso_core::protocol::{PreparationFailure, PreparationFailureReason};
 use miso_core::types::{
-    ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn, TurnId, TurnStatus, UserTurn,
+    InterruptCause, ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn,
     UserTurnStatus,
 };
 
@@ -46,27 +46,6 @@ pub(super) fn taken_up(status: UserTurnStatus) -> bool {
     matches!(status, UserTurnStatus::Submitting | UserTurnStatus::Done)
 }
 
-/// Whether a call that waited for the user in `before` (an approval, the questions or a Plan
-/// Review) is settled in `after` by a decision or an answer (Completed, Denied or Failed). That is
-/// steering, which ends the turn at a tool boundary. A Cancel by any Client, and a Dismissed
-/// review, withdraw what waits instead, as Cancelled or Interrupted.
-pub(super) fn decided_between(before: &Session, after: &Session) -> bool {
-    let waiting = before
-        .gated_calls()
-        .into_iter()
-        .map(ToolItem::id)
-        .chain(before.asked_questions().into_iter().map(|(id, _)| id))
-        .chain(before.plan_review().map(|review| review.tool_item_id));
-    waiting.into_iter().any(|id| {
-        after.tool_item_status(id).is_some_and(|status| {
-            matches!(
-                status,
-                ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed
-            )
-        })
-    })
-}
-
 /// The latest User Turn `id` of `root`; turns are looked up from the end, where the new ones are.
 pub(super) fn user_turn(root: &Session, id: TurnId) -> Option<&UserTurn> {
     root.turns()
@@ -100,11 +79,16 @@ pub(super) fn last_assistant_after(root: &Session, first: TurnId) -> Option<(Tur
         .find_map(|turn| Some((turn.id(), turn.as_assistant()?.status())))
 }
 
-/// The last Assistant Turn, if it is Interrupted in `after` and was not in `before`.
-pub(super) fn interrupted_between(before: &Session, after: &Session) -> Option<TurnId> {
-    let (id, status) = last_assistant(after)?;
-    (status == TurnStatus::Interrupted && last_assistant(before) != Some((id, status)))
-        .then_some(id)
+/// The last Assistant Turn, if the user's stop interrupted it in `after` and it was not
+/// Interrupted in `before`.
+pub(super) fn stopped_between(before: &Session, after: &Session) -> Option<TurnId> {
+    let (id, cause) = after.turns().iter().rev().find_map(|turn| {
+        let assistant = turn.as_assistant()?;
+        Some((turn.id(), assistant.interrupt_cause()))
+    })?;
+    (cause == Some(InterruptCause::UserStop)
+        && last_assistant(before) != Some((id, TurnStatus::Interrupted)))
+    .then_some(id)
 }
 
 /// The id of the last Assistant Turn of `root`; nil when it has none.
