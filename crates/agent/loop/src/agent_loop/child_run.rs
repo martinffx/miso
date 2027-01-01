@@ -64,7 +64,10 @@ pub(super) fn child_action_allowed(session: &Session, action: &Action) -> bool {
     matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
             action,
-            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
+            Action::Cancel { .. }
+                | Action::ExternalPermission { .. }
+                | Action::ToolApproval { .. }
+                | Action::ToolResponse { .. }
         )
 }
 

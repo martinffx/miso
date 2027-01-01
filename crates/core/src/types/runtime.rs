@@ -45,6 +45,30 @@ impl SessionRuntime {
     }
 }
 
+/// One choice offered by the CLI. Its scope belongs to the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExternalChoice {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalOption {
+    pub id: String,
+    pub name: String,
+    pub kind: ExternalChoice,
+}
+
+/// The request id is local to Miso. A CLI may reuse its tool call id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPermission {
+    pub id: super::ItemId,
+    pub title: String,
+    pub options: Vec<ExternalOption>,
+}
+
 /// What the current agent connection advertises for this conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeCapabilities {

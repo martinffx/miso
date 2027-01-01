@@ -273,7 +273,10 @@ impl SessionRegistry {
     /// cannot leave a root half started. A root nobody then holds is stopped like any other.
     async fn seat(&self, start: OpenStart, cwd: &Path, env: &ClientEnv) -> Result<Seat, OpenError> {
         let (registry, cwd, env) = (self.clone(), cwd.to_path_buf(), env.clone());
-        joined(tokio::spawn(async move { registry.open_root(start, cwd, env).await }).await)?
+        let (opening, _waiting) = watch::channel(());
+        joined(
+            tokio::spawn(async move { registry.open_root(start, cwd, env, opening).await }).await,
+        )?
     }
 
     async fn open_root(
@@ -281,6 +284,7 @@ impl SessionRegistry {
         start: OpenStart,
         cwd: PathBuf,
         env: ClientEnv,
+        opening: watch::Sender<()>,
     ) -> Result<Seat, OpenError> {
         loop {
             let target = match &start {
@@ -299,7 +303,7 @@ impl SessionRegistry {
                     Claim::Vacant(pending) => (Some(pending), StartupSessionMode::Resume(id)),
                 },
             };
-            return self.start_root(pending, mode, &cwd, env).await;
+            return self.start_root(pending, mode, &cwd, env, opening).await;
         }
     }
 
@@ -352,6 +356,7 @@ impl SessionRegistry {
         mode: StartupSessionMode,
         cwd: &Path,
         env: ClientEnv,
+        opening: watch::Sender<()>,
     ) -> Result<Seat, OpenError> {
         let host = &self.0.host;
         let (store_root, user, cwd) = (
@@ -377,11 +382,15 @@ impl SessionRegistry {
         {
             return Err(OpenError::Io(miso_client::busy_session(id)));
         }
-        let (model, driver) = host
-            .providers()
-            .runtime(&startup, defaults.effective_model())
-            .await
-            .map_err(OpenError::Io)?;
+        // A disconnected Client can abandon a new CLI before it owns any
+        // conversation. Once startup succeeds, finish registration as usual.
+        let default = defaults.effective_model();
+        let external = startup.runtime().is_none()
+            && host.providers().table().acp(&default.provider()).is_some();
+        let (model, driver) = tokio::select! {
+            result = host.providers().runtime(&startup, default) => result.map_err(OpenError::Io)?,
+            () = opening.closed(), if external => return Err(OpenError::Io("ACP open abandoned".into())),
+        };
         let settings = CallSettings {
             model,
             reasoning_effort: defaults.effective_reasoning_effort(),

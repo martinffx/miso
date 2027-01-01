@@ -57,10 +57,20 @@ impl Process {
         let (shutdown, shutdown_requested) = oneshot::channel::<()>();
         let updates = Updates::default();
         let incoming = updates.clone();
+        let requests = updates.clone();
         // Dropping the owner, including a cancelled startup, also releases this task.
         let task = tokio::spawn(async move {
             let connection = Client
                 .v1()
+                .on_receive_request(
+                    async move |request: agent_client_protocol::v1::schema::RequestPermissionRequest, responder, cx| {
+                        let reply = requests.permission(request).await;
+                        cx.spawn(async move {
+                            responder.respond(super::permission::response(reply.await.ok().flatten()))
+                        })
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
                 .on_receive_notification(
                     async move |notification: SessionNotification, _cx| {
                         incoming.receive(notification).await;

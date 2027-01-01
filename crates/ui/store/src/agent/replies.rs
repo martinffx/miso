@@ -90,6 +90,7 @@ fn outcome_bearing(action: &Action) -> bool {
         Action::SubmitComposer { .. }
         | Action::SubmitPiped { .. }
         | Action::SubmitShell { .. }
+        | Action::ExternalPermission { .. }
         | Action::ToolApproval { .. }
         | Action::ToolResponse { .. }
         | Action::PlanDecision { .. }
@@ -215,6 +216,7 @@ impl AgentStore {
             | Action::SubmitPiped { submission_id, .. }
             | Action::SubmitShell { submission_id, .. } => Watched::Submission(*submission_id),
             Action::Cancel { .. } if to_root => Watched::Cancel,
+            Action::ExternalPermission { request_id, .. } => Watched::Decision(*request_id),
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
             Action::QuestionResponse(response) => Watched::Answer(response.id),
             Action::PlanDecision { review_id, .. } => self

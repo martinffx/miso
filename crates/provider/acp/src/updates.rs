@@ -9,16 +9,22 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 
 #[derive(Clone, Default)]
-pub(super) struct Updates(Arc<Mutex<Option<Prompt>>>);
+pub(super) struct Updates(pub(super) Arc<Mutex<Option<Prompt>>>);
 
-struct Prompt {
-    session: String,
-    sender: mpsc::Sender<Update>,
+pub(super) struct Prompt {
+    pub(super) session: String,
+    pub(super) sender: mpsc::Sender<Update>,
+    pub(super) permissions:
+        std::collections::HashMap<miso_core::types::ItemId, super::permission::Pending>,
 }
 
 impl Updates {
     pub(super) async fn begin(&self, session: String, sender: mpsc::Sender<Update>) {
-        *self.0.lock().await = Some(Prompt { session, sender });
+        *self.0.lock().await = Some(Prompt {
+            session,
+            sender,
+            permissions: Default::default(),
+        });
     }
 
     pub(super) async fn finish(&self) {
@@ -33,8 +39,10 @@ impl Updates {
         if notification.session_id.0.as_ref() != active.session {
             return;
         }
+        let sender = active.sender.clone();
+        drop(prompt);
         if let Some(update) = translate(notification.update) {
-            let _ = active.sender.send(update).await;
+            let _ = sender.send(update).await;
         }
     }
 }

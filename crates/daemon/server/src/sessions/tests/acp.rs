@@ -34,6 +34,22 @@ while IFS= read -r line; do
               while [ ! -f finish ]; do /bin/sleep 0.02; done
               echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}'
               echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}}}}' ;;
+            *'"cancel-stream"'*)
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"early"}}}}'
+              IFS= read -r stop
+              echo "$stop" >> requests
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}}'
+              echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"cancelled\"}}"
+              continue ;;
+            *'"ask"'*|*'"refuse"'*)
+              echo '{"jsonrpc":"2.0","id":97,"method":"session/request_permission","params":{"sessionId":"external","toolCall":{"toolCallId":"external-tool","title":"Run tests"},"options":[{"optionId":"yes-id","kind":"allow_once","name":"Run once"},{"optionId":"never-id","kind":"reject_always","name":"Never run"}]}}'
+              while IFS= read -r answer; do
+                echo "$answer" >> requests
+                case "$answer" in
+                  *'"selected"'*|*'"cancelled"'*) break ;;
+                  *'"session/cancel"'*) /bin/sleep 15 ;;
+                esac
+              done ;;
             *'"die"'*) exit 7 ;;
             *'"bad"'*) result='{"stopReason":33}'; echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"; continue ;;
         esac
@@ -46,6 +62,104 @@ done
     )
     .unwrap();
     f
+}
+
+#[tokio::test]
+async fn acp_only_the_first_offered_answer_from_the_right_session_reaches_the_cli() {
+    let f = acp_fixture().await;
+    let first = f.open_root(OpenStart::New).await;
+    let id = first.session_id();
+    assert!(matches!(
+        submit(&first, "ask").await,
+        Reply::Accepted { .. }
+    ));
+    let asked = until_session(&first, |s| !s.live().external_permissions().is_empty()).await;
+    let second = f.open_root(OpenStart::Resume { id }).await;
+    let pending = snapshot(&second).await;
+    let request = &asked.live().external_permissions()[0];
+    assert_eq!(
+        pending.live().external_permissions(),
+        asked.live().external_permissions()
+    );
+    assert_eq!(request.title, "Run tests");
+    assert_eq!(request.options[0].name, "Run once");
+    let answer = |option: &str| Action::ExternalPermission {
+        request_id: request.id,
+        option_id: Some(option.to_owned()),
+    };
+    let other = f.open_root(OpenStart::New).await;
+    assert!(matches!(
+        queue(&other, answer("yes-id")).await.unwrap(),
+        Reply::Rejected { .. }
+    ));
+    assert!(matches!(
+        queue(&first, answer("invented")).await.unwrap(),
+        Reply::Rejected { .. }
+    ));
+    let (a, b) = tokio::join!(
+        queue(&first, answer("yes-id")),
+        queue(&second, answer("never-id"))
+    );
+    let chosen = match (a.unwrap(), b.unwrap()) {
+        (Reply::Accepted { .. }, Reply::Rejected { .. }) => "yes-id",
+        (Reply::Rejected { .. }, Reply::Accepted { .. }) => "never-id",
+        replies => panic!("{replies:?}"),
+    };
+    until_session(&first, |s| {
+        !working(s) && s.live().external_permissions().is_empty()
+    })
+    .await;
+    assert!(matches!(
+        queue(&second, answer("yes-id")).await.unwrap(),
+        Reply::Rejected { .. }
+    ));
+    let requests = std::fs::read_to_string(f.launch().join("requests")).unwrap();
+    assert_eq!(requests.matches("\"selected\"").count(), 1);
+    assert!(requests.contains(chosen));
+    drop((first, second, other));
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn acp_losing_the_last_seat_withdraws_an_unanswered_request() {
+    let f = acp_fixture().await;
+    let owner = f.open_root(OpenStart::New).await;
+    submit(&owner, "refuse").await;
+    until_session(&owner, |s| !s.live().external_permissions().is_empty()).await;
+    drop(owner);
+    eventually("external stop after disconnect", || {
+        std::fs::read_to_string(f.launch().join("requests"))
+            .unwrap()
+            .contains("session/cancel")
+    })
+    .await;
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn acp_cancel_clears_a_permission_and_ends_the_turn_even_if_the_cli_hangs() {
+    let f = acp_fixture().await;
+    let root = f.open_root(OpenStart::New).await;
+    submit(&root, "refuse").await;
+    let waiting = until_session(&root, |s| !s.live().external_permissions().is_empty()).await;
+    let action = Action::Cancel {
+        turn_id: waiting.current_turn_id(),
+    };
+    assert!(matches!(
+        queue(&root, action).await.unwrap(),
+        Reply::Accepted { .. }
+    ));
+    let ended = until_session(&root, |s| !working(s)).await;
+    assert!(ended.live().external_permissions().is_empty());
+    assert!(ended.last_turn_interrupted());
+    drop(root);
+    eventually("external stop", || {
+        std::fs::read_to_string(f.launch().join("requests"))
+            .unwrap()
+            .contains("session/cancel")
+    })
+    .await;
+    f.settle().await;
 }
 
 #[tokio::test]
@@ -115,6 +229,37 @@ async fn acp_prompt(attached: &Attached, message: &str, turns: usize) {
         Reply::Accepted { .. }
     ));
     until_session(attached, |s| s.turns().len() == turns && !working(s)).await;
+}
+
+#[tokio::test]
+async fn acp_a_stopped_stream_discards_late_output_and_can_take_a_fresh_turn() {
+    let f = acp_fixture().await;
+    let root = f.open_root(OpenStart::New).await;
+    submit(&root, "cancel-stream").await;
+    let streaming = until_session(&root, |s| {
+        s.turns()
+            .back()
+            .and_then(|t| t.as_assistant())
+            .is_some_and(|t| t.response_text() == "early")
+    })
+    .await;
+    let action = Action::Cancel {
+        turn_id: streaming.current_turn_id(),
+    };
+    assert!(matches!(
+        queue(&root, action).await.unwrap(),
+        Reply::Accepted { .. }
+    ));
+    until_session(&root, |s| s.last_turn_interrupted()).await;
+    acp_prompt(&root, "next", 4).await;
+    let after = snapshot(&root).await;
+    assert_eq!(
+        after.turns()[1].as_assistant().unwrap().response_text(),
+        "early"
+    );
+    assert!(!after.last_turn_interrupted());
+    drop(root);
+    f.settle().await;
 }
 
 #[tokio::test]

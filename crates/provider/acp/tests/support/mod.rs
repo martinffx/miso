@@ -100,6 +100,21 @@ while IFS= read -r line; do
         result="{\"configOptions\":$models}" ;;
       *'"session/prompt"'*)
         case "$SCENARIO" in
+          permission)
+            ask() {
+                echo "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$2\",\"toolCall\":{\"toolCallId\":\"same\",\"title\":\"Try\"},\"options\":$3}}"
+            }
+            once='{"optionId":"run","kind":"allow_once","name":"Run"}'
+            ask 70 unexpected "[$once]"
+            ask 71 external "[$once,$once]"
+            ask 72 external "[$once]"
+            while IFS= read -r answer; do
+                echo "$answer" >> requests
+                case "$answer" in
+                    *'"selected"'*) break ;;
+                esac
+            done
+            result='{"stopReason":"end_turn"}' ;;
           prompt-login) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"private message\"}}"; continue ;;
           inherited-pipe) sleep 5 & exit 7 ;;
           final-reply) sleep 5 & echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"; exit 0 ;;

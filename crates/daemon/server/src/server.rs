@@ -171,6 +171,9 @@ impl Server {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
         let mut writer = Writer::with_max_line(writer, self.max_line);
         let mut serving = Serving::new(&self.registry, &self.version);
+        // While an Open negotiates a runtime, notice a disconnected Client.
+        // Keep one pipelined call in order and leave further input under backpressure.
+        let mut queued = None;
         loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
             let response = tokio::select! {
@@ -178,8 +181,23 @@ impl Server {
                 // First, so a stop takes this connection before a call, a reply owed or an
                 // update: the stop is a crash, and nothing is drained first.
                 () = notice.stopped() => break,
-                incoming = reader.next(), if accepting => match incoming? {
+                incoming = async { match queued.take() {
+                    Some(next) => Ok(Some(next)),
+                    None => reader.next().await,
+                } }, if accepting => match incoming? {
                     None => return Ok(()),
+                    Some(Ok(message)) if matches!(message.call, ClientCall::Open(_)) => {
+                        let mut open = serving.handle(message).boxed();
+                        tokio::select! {
+                            biased;
+                            result = &mut open => result,
+                            next = reader.next() => {
+                                let Some(next) = next? else { return Ok(()) };
+                                queued = Some(next);
+                                open.await
+                            }
+                        }
+                    }
                     Some(Ok(message)) => serving.handle(message).await,
                     Some(Err(fault)) => Some(fault.into()),
                 },

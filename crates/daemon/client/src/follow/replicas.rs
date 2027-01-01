@@ -303,6 +303,7 @@ impl Replicas {
                 self.unfinished.remove(session_id) || changed
             }
             LiveChange::Mode(_)
+            | LiveChange::ExternalPermissions(_)
             | LiveChange::RuntimeCapabilities(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)

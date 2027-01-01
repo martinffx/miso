@@ -16,6 +16,36 @@ use miso_core::protocol::Decision;
 use miso_core::tool::{ApprovalRequest, ApprovalSubject};
 use miso_core::types::{GateReview, ToolItem};
 
+/// Present the original CLI choices, retaining their IDs and persistence.
+pub(crate) fn external_request(
+    session: &SessionId,
+    owner: &miso_core::types::Session,
+    request: &miso_core::types::ExternalPermission,
+) -> RequestPermissionRequest {
+    use miso_core::types::ExternalChoice;
+    let options = request
+        .options
+        .iter()
+        .map(|option| {
+            let kind = match option.kind {
+                ExternalChoice::AllowOnce => PermissionOptionKind::AllowOnce,
+                ExternalChoice::AllowAlways => PermissionOptionKind::AllowAlways,
+                ExternalChoice::RejectOnce => PermissionOptionKind::RejectOnce,
+                ExternalChoice::RejectAlways => PermissionOptionKind::RejectAlways,
+            };
+            PermissionOption::new(option.id.clone(), escaped(&option.name), kind)
+        })
+        .collect::<Vec<_>>();
+    let title = format!(
+        "{} · {}",
+        owner.settings().model.provider(),
+        escaped(&request.title)
+    );
+    let fields = ToolCallUpdateFields::new().title(title);
+    let call = ToolCallUpdate::new(request.id.to_string(), fields);
+    RequestPermissionRequest::new(session.clone(), call, options)
+}
+
 const ALLOW_ONCE: &str = "allow_once";
 const ALLOW_ALWAYS: &str = "allow_always";
 const REJECT_ONCE: &str = "reject_once";

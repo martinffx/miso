@@ -1,8 +1,8 @@
 //! An external agent owns its tools and context. Each accepted prompt is a whole turn.
 use super::{Command, RootClose, Routed, assistant_turns, route_command};
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
-use miso_core::acp::{AcpClient, Update};
-use miso_core::protocol::{Action, AgentError, Builtin, Outcome};
+use miso_core::acp::{AcpClient, PromptEnd, Update};
+use miso_core::protocol::{Action, AgentError, Builtin, Outcome, Rejection};
 use miso_core::skills::SkillCatalog;
 use miso_core::types::{
     InterruptCause, Item, LiveChange, ReasoningItemStatus, Session, UserMessage,
@@ -61,6 +61,11 @@ async fn drive(
                 continue;
             }
         };
+        if matches!(action, Action::ExternalPermission { .. }) {
+            live.record_rejection(Rejection::NotWaiting);
+            live.finish_request();
+            continue;
+        }
         let agent = match client {
             Ok(agent) => agent,
             Err(reason) => {
@@ -79,8 +84,28 @@ async fn drive(
                 *client = Err("Cannot send an ACP prompt until the Session is saved".into());
                 continue;
             }
-            match prompt(live, agent.as_mut(), text).await {
-                Ok(()) => live.change(assistant_turns::finalize)?,
+            let result = prompt(live, agent.as_ref(), text, skills, commands, close).await;
+            if !live.session().live().external_permissions().is_empty() {
+                live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
+            }
+            match result {
+                Ok(End::Finished) => live.change(assistant_turns::finalize)?,
+                Ok(End::Stopped { shutdown, settled }) => {
+                    if !settled
+                        && let Ok(agent) = std::mem::replace(
+                            client,
+                            Err(
+                                "ACP agent did not confirm cancellation. Reopen this Session."
+                                    .into(),
+                            ),
+                        )
+                    {
+                        agent.close().await;
+                    }
+                    if shutdown {
+                        break;
+                    }
+                }
                 Err(error) => {
                     live.change(|d| {
                         d.interrupt_assistant_turn(InterruptCause::ProviderFailure);
@@ -94,25 +119,112 @@ async fn drive(
     Ok(())
 }
 
+enum End {
+    Finished,
+    Stopped { shutdown: bool, settled: bool },
+}
+
 async fn prompt(
     live: &mut LiveSession,
-    agent: &mut dyn AcpClient,
+    agent: &dyn AcpClient,
     text: String,
-) -> Result<(), String> {
+    skills: &SkillCatalog,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    close: &mut Option<RootClose>,
+) -> Result<End, String> {
     let (tx, mut rx) = mpsc::channel(32);
     let response = agent.prompt(text, tx);
     tokio::pin!(response);
     let result = loop {
-        tokio::select! {
-            Some(update) = rx.recv() => publish(live,update)?,
-            result = &mut response => break result,
-        }
+        let parked = !live.session().live().external_permissions().is_empty();
+        let shutdown = if parked && close.as_mut().is_some_and(|c| c.ready(true, commands)) {
+            true
+        } else {
+            tokio::select! {
+                // Poll the send before an already queued Cancel. Otherwise the stop
+                // could reach the CLI before the prompt it names.
+                biased;
+                result = &mut response => break result,
+                cmd = commands.recv() => {
+                    let routed = match cmd {
+                        Some(cmd) => route_command(None, skills, cmd, live).await,
+                        None => Some(Routed::Shutdown),
+                    };
+                    match routed {
+                        Some(Routed::Shutdown) => true,
+                        Some(Routed::Action(Action::Cancel { .. })) => false,
+                        Some(Routed::Action(Action::ExternalPermission { request_id, option_id })) => {
+                            answer(live, agent, request_id, option_id).await;
+                            live.finish_request();
+                            continue;
+                        }
+                        Some(Routed::Action(_)) => {
+                            live.record_rejection(Rejection::NotIdle);
+                            live.finish_request();
+                            continue;
+                        }
+                        _ => {
+                            live.finish_request();
+                            continue;
+                        }
+                    }
+                },
+                () = RootClose::seats_changed(close) => continue,
+                Some(update) = rx.recv() => {
+                    publish(live, update)?;
+                    continue;
+                },
+            }
+        };
+        // One Agent handles both the winning decision and the stop. Discard
+        // notifications once the turn stops and drain the wire only for reuse.
+        rx.close();
+        live.change(|draft| {
+            draft.emit(LiveChange::ExternalPermissions(Arc::default()));
+            draft.interrupt_assistant_turn(InterruptCause::UserStop);
+        });
+        live.finish_request();
+        let settled = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            agent.cancel().await;
+            response.await
+        })
+        .await
+        .is_ok_and(|r| r.is_ok());
+        return Ok(End::Stopped { shutdown, settled });
     };
     // A final response can be ready at the same time as the last chunks.
     while let Ok(update) = rx.try_recv() {
         publish(live, update)?;
     }
-    result
+    match result? {
+        PromptEnd::Finished => Ok(End::Finished),
+        PromptEnd::Cancelled => {
+            live.change(|d| d.interrupt_assistant_turn(InterruptCause::UserStop));
+            Ok(End::Stopped {
+                shutdown: false,
+                settled: true,
+            })
+        }
+    }
+}
+
+async fn answer(
+    live: &mut LiveSession,
+    agent: &dyn AcpClient,
+    id: miso_core::types::ItemId,
+    option: Option<String>,
+) {
+    let mut pending = live.session().live().external_permissions().clone();
+    let Some(index) = pending.iter().position(|request| request.id == id) else {
+        live.record_rejection(Rejection::NotWaiting);
+        return;
+    };
+    if !agent.answer(id, option).await {
+        live.record_rejection(Rejection::NotWaiting);
+        return;
+    }
+    Arc::make_mut(&mut pending).remove(index);
+    live.change(|draft| draft.emit(LiveChange::ExternalPermissions(pending)));
 }
 
 fn publish(live: &mut LiveSession, update: Update) -> Result<(), String> {
@@ -131,6 +243,12 @@ fn publish(live: &mut LiveSession, update: Update) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     let delta = match update {
+        Update::Permission(request) => {
+            let mut pending = live.session().live().external_permissions().clone();
+            Arc::make_mut(&mut pending).push(request);
+            live.change(|draft| draft.emit(LiveChange::ExternalPermissions(pending)));
+            return Ok(());
+        }
         Update::Text(text) => live.session().response_text_delta(&text),
         Update::Activity(change) => live.session().external_activity_delta(change),
         Update::Thought(text) => live.session().reasoning_summary_delta(None, &text),

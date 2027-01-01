@@ -49,3 +49,11 @@
 - **Answer** Clear this worktree's generated Cargo output and run the same checks with Kache, incremental compilation and debug symbols disabled for each build.
 - **Why** The volume dropped to about 400 MiB free. Cleaning this worktree's target directory removed 11.2 GiB of generated files.
 - **Source** Batch 1 validation and the disk space Resolver.
+
+## T6 permissions and interruption
+
+- **Answer** The Agent addresses a choice by Session and a fresh request ID. The SDK adapter binds each one-shot responder to that conversation and its original opaque options. After a stop it waits up to one second for the final reply before retiring the process. A CLI that acknowledges cancellation can accept a new prompt.
+- **Startup** The Daemon has no Session ID for a Client to cancel while opening a new CLI. Treat losing the connection during negotiation as abandoning that Open. `crates/daemon/server/src/server.rs` watches for EOF and retains a queued call in order. `sessions.rs` carries the seat waiter's lifetime to the runtime negotiation. The script in `server/tests/acp.rs` disconnects before initialize returns, observes the child exit without a prompt and opens a fresh Session.
+- **Wire** `crates/core/src/acp.rs` carries the prompt end, permission update, reply and cancellation across the SDK boundary. `types.rs` exports the request and its choices. In `crates/provider/acp/src/`, `process.rs` registers the SDK callback and `updates.rs` scopes responders to the active prompt. `tests/support/mod.rs` there and `crates/daemon/server/src/sessions/tests/acp.rs` supply the scripted CLI, two Clients, disconnects, withheld replies and late output.
+- **Clients** In `crates/daemon/client/src/`, `protocol.rs` records peer compatibility and `protocol/encode.rs` reattaches outstanding requests. `follow/replicas.rs` and `crates/ui/store/src/agent/remote/children.rs` classify that Live Change separately from child announcements. In `crates/daemon/acp/src/`, `convert.rs` exports the wire conversion, `requests.rs` tracks editor tickets, `thread/editor.rs` routes the answer and `tests/approvals.rs` checks the choices at the editor. `crates/daemon/print/src/tests/unattended.rs` verifies that the Print Client withdraws even a permanent allow offer.
+- **Source** Batch 2, T6 startup Resolver, protocol consumer checks and scripted tests.
