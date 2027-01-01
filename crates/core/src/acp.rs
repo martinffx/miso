@@ -1,0 +1,18 @@
+//! Operations on an external agent. Wire types belong to the ACP client.
+
+use crate::types::{AcpSessionId, RuntimeCapabilities};
+use std::future::Future;
+use std::pin::Pin;
+
+/// What the external agent confirmed before the first prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    pub session_id: AcpSessionId,
+    pub capabilities: RuntimeCapabilities,
+}
+
+/// The Agent owns one client for the lifetime of an external Session.
+pub trait AcpClient: Send {
+    fn conversation(&self) -> &Conversation;
+    fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+}

@@ -1,0 +1,91 @@
+//! One stdio transport per external conversation.
+
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::{Agent, ByteStreams, Client};
+use miso_core::config::AcpProfile;
+use miso_core::project::ClientEnv;
+use miso_core::spawn_lock::spawn_lock;
+use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessSession};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+pub(crate) struct Process {
+    pub(crate) connection: ConnectionTo<Agent>,
+    shutdown: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl Process {
+    pub(crate) async fn start(
+        profile: &AcpProfile,
+        cwd: &Path,
+        env: &ClientEnv,
+    ) -> Result<Self, String> {
+        let mut command = Command::new(profile.command());
+        command
+            .args(profile.args())
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env.iter())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut wrapped = CommandWrap::from(command);
+        wrapped.wrap(ProcessSession).wrap(KillOnDrop);
+        let mut child = {
+            let _alone = spawn_lock();
+            wrapped.spawn().map_err(|e| {
+                format!(
+                    "{}: could not start ACP agent ({})",
+                    profile.command(),
+                    e.kind()
+                )
+            })?
+        };
+        let stdin = child.stdin().take().expect("piped stdin");
+        let stdout = child.stdout().take().expect("piped stdout");
+        let transport = ByteStreams::new(stdin.compat_write(), stdout.compat());
+        let (ready, connected) = oneshot::channel();
+        let (shutdown, shutdown_requested) = oneshot::channel::<()>();
+        // Dropping the owner, including a cancelled startup, also releases this task.
+        let task = tokio::spawn(async move {
+            let _ = Client
+                .v1()
+                .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
+                    let _ = ready.send(cx.clone());
+                    tokio::select! {
+                        _ = shutdown_requested => {},
+                        _ = cx.incoming_closed() => {},
+                    }
+                    Ok(())
+                })
+                .await;
+            // EOF lets the agent save its conversation. Bound the wait for an unresponsive CLI.
+            if tokio::time::timeout(Duration::from_secs(1), child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        });
+        let connection = connected
+            .await
+            .map_err(|_| format!("{}: ACP connection closed", profile.command()))?;
+        Ok(Self {
+            connection,
+            shutdown,
+            task,
+        })
+    }
+
+    pub(crate) async fn close(self) {
+        let _ = self.shutdown.send(());
+        let _ = self.task.await;
+    }
+}

@@ -1,0 +1,160 @@
+//! A client for external ACP agents.
+
+mod process;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    InitializeRequest, NewSessionRequest, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOptions, SetSessionConfigOptionRequest,
+};
+use agent_client_protocol::{Agent, ErrorCode};
+use miso_core::acp::Conversation;
+use miso_core::config::AcpProfile;
+use miso_core::project::ClientEnv;
+use miso_core::types::{AcpSessionId, RuntimeCapabilities};
+use process::Process;
+use std::path::Path;
+use std::time::Duration;
+
+/// One external agent process and its negotiated conversation.
+pub struct AcpClient {
+    process: Process,
+    conversation: Conversation,
+}
+
+impl AcpClient {
+    pub async fn start(
+        profile: &AcpProfile,
+        cwd: &Path,
+        env: &ClientEnv,
+        model: &str,
+    ) -> Result<Self, String> {
+        let process = Process::start(profile, cwd, env).await?;
+        let startup = negotiate(&process.connection, cwd, model);
+        let result = tokio::time::timeout(Duration::from_secs(30), startup)
+            .await
+            .unwrap_or(Err("ACP startup timed out"));
+        match result {
+            Ok(conversation) => Ok(Self {
+                process,
+                conversation,
+            }),
+            Err(error) => {
+                process.close().await;
+                Err(format!("{}: {error}", profile.command()))
+            }
+        }
+    }
+
+    pub fn conversation(&self) -> &Conversation {
+        &self.conversation
+    }
+
+    pub async fn close(self) {
+        self.process.close().await;
+    }
+}
+
+impl miso_core::acp::AcpClient for AcpClient {
+    fn conversation(&self) -> &Conversation {
+        self.conversation()
+    }
+
+    fn close(self: Box<Self>) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin((*self).close())
+    }
+}
+
+// Agent errors may echo prompts or credentials. Translate only known codes.
+fn failure(error: agent_client_protocol::Error) -> &'static str {
+    match error.code {
+        ErrorCode::AUTH_REQUIRED => "sign in to this CLI and try again",
+        _ => "ACP agent exited or returned an invalid response",
+    }
+}
+
+async fn negotiate(
+    cx: &ConnectionTo<Agent>,
+    cwd: &Path,
+    model: &str,
+) -> Result<Conversation, &'static str> {
+    let init = cx
+        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+        .block_task()
+        .await
+        .map_err(failure)?;
+    if init.protocol_version != ProtocolVersion::V1 {
+        return Err("unsupported ACP protocol version");
+    }
+    let mut capabilities = RuntimeCapabilities {
+        load: init.agent_capabilities.load_session,
+        resume: init
+            .agent_capabilities
+            .session_capabilities
+            .resume
+            .is_some(),
+        ..Default::default()
+    };
+    let new = cx
+        .send_request(NewSessionRequest::new(cwd))
+        .block_task()
+        .await
+        .map_err(failure)?;
+    let session_id = AcpSessionId::try_from(new.session_id.to_string())?;
+    let options = new.config_options.unwrap_or_default();
+    let selector = read_models(&options, &mut capabilities);
+    if model != "default" {
+        let option = selector
+            .filter(|_| capabilities.models.iter().any(|id| id == model))
+            .ok_or("agent does not advertise the requested model")?;
+        if capabilities.current_model.as_deref() != Some(model) {
+            let request =
+                SetSessionConfigOptionRequest::new(new.session_id, option.id.clone(), model);
+            let updated = cx.send_request(request).block_task().await.map_err(|e| {
+                if e.code == ErrorCode::AUTH_REQUIRED {
+                    failure(e)
+                } else {
+                    "agent rejected the model selection"
+                }
+            })?;
+            read_models(&updated.config_options, &mut capabilities);
+            if capabilities.current_model.as_deref() != Some(model) {
+                return Err("agent did not confirm the requested model");
+            }
+        }
+    }
+    Ok(Conversation {
+        session_id,
+        capabilities,
+    })
+}
+
+fn read_models<'a>(
+    options: &'a [SessionConfigOption],
+    capabilities: &mut RuntimeCapabilities,
+) -> Option<&'a SessionConfigOption> {
+    capabilities.models.clear();
+    capabilities.current_model = None;
+    let option = options
+        .iter()
+        .find(|o| o.category == Some(SessionConfigOptionCategory::Model))?;
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return None;
+    };
+    let models = &mut capabilities.models;
+    let mut add = |entries: &[agent_client_protocol::v1::schema::SessionConfigSelectOption]| {
+        models.extend(entries.iter().map(|o| o.value.to_string()));
+    };
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(entries) => add(entries),
+        SessionConfigSelectOptions::Grouped(groups) => {
+            for group in groups {
+                add(&group.options);
+            }
+        }
+        _ => return None,
+    }
+    capabilities.current_model = Some(select.current_value.to_string());
+    Some(option)
+}
