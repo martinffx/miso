@@ -23,6 +23,8 @@ use super::host::{Host, HostInputs};
 use super::server::{Server, ShutdownKind, StopNotice};
 use super::sessions::{Serving, SessionRegistry, wake_cut_off};
 use crate::factory::ProviderPool;
+use crate::update::{Releases, SelfUpdate};
+use miso_core::build::Build;
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::fs_private::{
     create_private_directory, flock_exclusive, reject_symlink, repair_private_directory,
@@ -153,16 +155,25 @@ pub(crate) fn end_runtime_within(runtime: Runtime, grace: Duration) {
     runtime.shutdown_timeout(grace);
 }
 
-/// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`.
-pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Result<Stop> {
+/// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`. `build` is
+/// what it updates, from `releases`.
+pub async fn run_foreground(
+    lock: &InstanceLock,
+    inputs: DaemonInputs,
+    build: &Build,
+    releases: Releases,
+) -> io::Result<Stop> {
     let version = inputs.version.clone();
     let registry = registry(inputs, Serving::Daemon)?;
+    let config = registry.clone();
+    let self_update = SelfUpdate::of(build, releases, move || config.self_update_setting());
     run(
         lock,
         &runtime_dir(),
         registry,
         version,
         ClientEnv::capture(),
+        Some(self_update),
     )
     .await
 }
@@ -204,20 +215,24 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
 
 /// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a
 /// signal or a Client's `shutdown`. Meanwhile it takes up the work the last Daemon was cut off
-/// from, each login shell starting from `own_env`. The `InstanceLock` is the proof that no other
-/// Daemon serves `dir`.
+/// from, each login shell starting from `own_env`, and runs `self_update`'s daily check. The
+/// `InstanceLock` is the proof that no other Daemon serves `dir`.
 pub(crate) async fn run(
     _lock: &InstanceLock,
     dir: &Path,
     registry: SessionRegistry,
     version: Version,
     own_env: ClientEnv,
+    self_update: Option<SelfUpdate>,
 ) -> io::Result<Stop> {
     let socket = dir.join(SOCKET_FILE);
     let listener = bind(&socket)?;
     tracing::info!(pid = std::process::id(), socket = %socket.display(), "daemon listening");
 
-    let server = Server::new(registry.clone(), version);
+    let mut server = Server::new(registry.clone(), version);
+    if let Some(self_update) = &self_update {
+        server = server.with_self_update(self_update.clone());
+    }
     let mut connections = JoinSet::new();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -225,6 +240,9 @@ pub(crate) async fn run(
     // With the handlers in place, so that a signal stops what this starts. Its handle is dropped:
     // the pass runs to its end on its own, and nothing waits for it.
     tokio::spawn(wake_cut_off(registry.clone(), own_env));
+    if let Some(self_update) = self_update {
+        tokio::spawn(self_update.run());
+    }
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {

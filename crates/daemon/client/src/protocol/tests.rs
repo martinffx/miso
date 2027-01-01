@@ -18,6 +18,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
 
 mod plan;
+mod self_update;
 mod shutdown;
 
 type ClientReader = Reader<DuplexStream, ClientMessage>;
@@ -122,6 +123,26 @@ async fn every_client_message_round_trips_through_the_codec() {
 
 fn live_changes() -> Vec<LiveChange> {
     vec![LiveChange::Mode("plan".into()), LiveChange::Error(None)]
+}
+
+fn statuses() -> [SelfUpdateStatus; 5] {
+    let version = version("0.3.0");
+    [
+        SelfUpdateStatus::Current,
+        SelfUpdateStatus::Available {
+            version: version.clone(),
+        },
+        SelfUpdateStatus::Installing {
+            version: version.clone(),
+        },
+        SelfUpdateStatus::Installed {
+            version: version.clone(),
+        },
+        SelfUpdateStatus::Failed {
+            version,
+            reason: "no room".into(),
+        },
+    ]
 }
 
 fn server_messages() -> Vec<ServerMessage> {
@@ -237,6 +258,12 @@ fn server_messages() -> Vec<ServerMessage> {
                 .map(|update| ServerMessage::SessionUpdate { session_id, update }),
         )
         .chain([ServerMessage::DaemonStopped])
+        .chain(statuses().into_iter().flat_map(|status| {
+            [
+                ServerMessage::SelfUpdateStatus(status.clone()),
+                ServerMessage::ok(id, ServerResult::SelfUpdate(status)),
+            ]
+        }))
         .collect()
 }
 
@@ -596,6 +623,11 @@ fn the_method_list_matches_the_calls() {
         ClientCall::Git(GitParams { session_id: id }),
         ClientCall::Shutdown(ShutdownParams::default()),
         ClientCall::Sessions(SessionsParams { cwd: None }),
+        ClientCall::SelfUpdate(SelfUpdateParams::Check),
+        ClientCall::SelfUpdate(SelfUpdateParams::Install),
+        ClientCall::SelfUpdate(SelfUpdateParams::Skip {
+            version: version("0.3.0"),
+        }),
     ];
     for call in calls {
         let line = serde_json::to_string(&ClientMessage {

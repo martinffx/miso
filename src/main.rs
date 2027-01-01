@@ -450,7 +450,19 @@ fn run() -> std::io::Result<()> {
         model_names,
         version,
     )?;
-    run_daemon(lock, inputs)
+    run_daemon(lock, inputs, &build)
+}
+
+/// Where a Daemon looks for releases. A test build never asks the published ones: it asks
+/// `MISO_TEST_RELEASES`, and nowhere without one.
+fn releases() -> std::io::Result<miso_daemon::Releases> {
+    let test = cfg!(debug_assertions) && std::env::var_os("MISO_TEST_BUILD").is_some();
+    let base = if test {
+        std::env::var("MISO_TEST_RELEASES").unwrap_or_default()
+    } else {
+        miso_daemon::RELEASES.into()
+    };
+    miso_daemon::Releases::new(&base).map_err(std::io::Error::other)
 }
 
 fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
@@ -681,14 +693,16 @@ fn run_acp(
 fn run_daemon(
     lock: miso_daemon::InstanceLock,
     inputs: miso_daemon::DaemonInputs,
+    build: &Build,
 ) -> std::io::Result<()> {
+    let releases = releases()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     let stopped = runtime.block_on(async {
         miso_core::model_catalog::fetch::spawn_refresh(inputs.models.clone());
-        miso_daemon::run_foreground(&lock, inputs).await
+        miso_daemon::run_foreground(&lock, inputs, build, releases).await
     });
     if let Ok(miso_daemon::Stop::Signal(signal)) = stopped {
         // `lock` stays held until the process is gone.

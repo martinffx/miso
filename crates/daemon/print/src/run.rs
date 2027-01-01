@@ -308,6 +308,8 @@ impl<E: Write> Run<E> {
             // The user stopped it (`miso stop`): connecting again would start it, and the work it
             // stopped, without being asked. This run has no next prompt to wake it with.
             Inbound::Message(ServerMessage::DaemonStopped) => return Err(self.daemon_stopped()),
+            // A run leaves updates to the Daemon and the Clients that stay.
+            Inbound::Message(ServerMessage::SelfUpdateStatus(_)) => {}
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");

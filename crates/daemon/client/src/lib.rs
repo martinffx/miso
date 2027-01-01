@@ -23,8 +23,9 @@ pub use protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
     GitParams, HelloParams, HelloResult, Incoming, MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams,
     OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError, SandboxBackend,
-    SandboxStatus, SendError, ServerError, ServerMessage, ServerResult, SessionEntry,
-    SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
+    SandboxStatus, SelfUpdateParams, SelfUpdateStatus, SendError, ServerError, ServerMessage,
+    ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update,
+    Writer, progress,
 };
 
 pub use restore::{ShownSettings, goes_on_in};

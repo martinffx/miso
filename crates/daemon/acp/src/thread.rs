@@ -516,6 +516,8 @@ impl Owner {
                 self.stopped(DAEMON_STOPPED);
                 return Ok(());
             }
+            // An editor has nowhere to show it.
+            Inbound::Message(ServerMessage::SelfUpdateStatus(_)) => {}
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");

@@ -13,7 +13,7 @@ mod pty;
 #[path = "update/relaunch.rs"]
 mod relaunch;
 
-use harness::{Conn, Home, StopDaemon, WAIT};
+use harness::{Arrival, Conn, Home, StopDaemon, WAIT};
 use miso_core::test_support::write_script;
 use pty::Pty;
 use ratatui::crossterm::event::{self, Event, KeyCode};
@@ -463,4 +463,52 @@ fn a_tui_replaces_itself_by_exec() {
     tui.type_in("cd.");
     tui.wait_for("@new read cd.@");
     assert!(tui.wait_exit().success());
+}
+
+/// A Daemon of `test_build`, or of this source build, with a Client attached to a new Session
+/// and told the status of the Self-Update.
+fn attached_daemon(home: &Home, test_build: Option<&str>) -> (harness::Daemon, Conn) {
+    let mut command = home.miso_command();
+    if let Some(test_build) = test_build {
+        command.env("MISO_TEST_BUILD", test_build);
+    }
+    let daemon = home.spawn(command);
+    let mut conn = home.client();
+    let id = conn.open_new(home);
+    conn.attach(id);
+    let Arrival::Message(status) = conn.next_within(WAIT) else {
+        panic!("no status after attach");
+    };
+    assert_eq!(status["method"], "update/status", "{status}");
+    assert_eq!(status["params"], json!({ "state": "current" }));
+    (daemon, conn)
+}
+
+#[test]
+fn a_test_build_never_asks_the_real_release_server() {
+    let home = Home::new();
+    let (_daemon, mut conn) = attached_daemon(&home, Some("0.3.0"));
+
+    let refused = conn
+        .call("update", json!({ "action": "check" }))
+        .expect_err("there is nowhere to ask");
+
+    let reason = refused.to_string();
+    assert!(reason.contains("the download failed"), "{reason}");
+    assert_eq!(home.proxy.connections(), 0);
+}
+
+#[test]
+fn a_daemon_of_a_source_build_says_it_cannot_update() {
+    let home = Home::new();
+    let (_daemon, mut conn) = attached_daemon(&home, None);
+
+    let refused = conn
+        .call("update", json!({ "action": "check" }))
+        .expect_err("a source build never checks");
+
+    assert!(
+        refused.to_string().contains("built from source"),
+        "{refused}"
+    );
 }

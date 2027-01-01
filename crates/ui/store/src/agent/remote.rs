@@ -489,6 +489,7 @@ impl Remote {
             // The user asked the Daemon to stop (`miso stop`): stay disconnected, keeping the
             // Session and drafts, until the user next sends something.
             ServerMessage::DaemonStopped => self.stop(),
+            ServerMessage::SelfUpdateStatus(_) => {}
         }
     }
 
@@ -526,7 +527,8 @@ impl Remote {
             | ServerResult::Stopping { .. }
             | ServerResult::Files(_)
             | ServerResult::Git(_)
-            | ServerResult::Sessions(_) => {}
+            | ServerResult::Sessions(_)
+            | ServerResult::SelfUpdate(_) => {}
         }
     }
 

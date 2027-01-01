@@ -2,9 +2,6 @@
 //! decides the next step; `release` does the network and the disk. It has its own timer, as the
 //! Daemon has no tick.
 
-// Module-wide: nothing here has a caller until the `update` call and the Daemon's restart.
-#![expect(dead_code, reason = "the Daemon and its Server are the callers")]
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -213,6 +210,10 @@ impl SelfUpdate {
     }
 
     /// The release to restart onto, whatever has been announced since it was installed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Daemon's restart is the caller")
+    )]
     pub(crate) fn installed(&self) -> Option<Version> {
         self.memory().installed.clone()
     }
