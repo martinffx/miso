@@ -304,6 +304,11 @@ impl AgentStore {
         self.remote.reopen_id()
     }
 
+    /// Whether a prompt's reply was lost in a drop, with none sent since.
+    pub fn prompt_in_doubt(&self) -> bool {
+        self.remote.prompt_in_doubt()
+    }
+
     /// Takes the notice the Daemon left for the UI, if any.
     pub fn take_notice(&mut self) -> Option<crate::turn::TurnSummary> {
         self.remote.take_notice()

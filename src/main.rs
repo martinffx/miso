@@ -200,17 +200,8 @@ fn drafts_hint(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<Str
         return None;
     };
     path.exists().then(|| {
-        let path = path.display().to_string();
-        let plain = path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
-        // Quoted for the shell it is pasted into.
-        let path = if plain {
-            path
-        } else {
-            format!("'{}'", path.replace('\'', r"'\''"))
-        };
-        format!("To get your drafts back, run:\n  miso --relaunched {path}")
+        let command = miso_ui::resume_command(&path);
+        format!("To get your drafts back, run:\n  {command}")
     })
 }
 

@@ -470,6 +470,17 @@ mod tests {
         }
     }
 
+    /// How a TUI asks a binary on disk whether it would take a handover, before it execs it.
+    #[test]
+    fn asking_the_version_of_a_relaunch_answers_only_where_the_option_is_known() {
+        let err = parse_from(["miso", "--relaunched", "probe", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+
+        // A build without the option fails on it before it reaches `--version`.
+        let err = parse_from(["miso", "--unknown", "probe", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
     const RESUME_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
     #[test]

@@ -144,6 +144,49 @@ fn a_session_with_no_turns_gets_its_model_back() {
 }
 
 #[test]
+fn a_store_refused_as_too_old_asks_for_no_reload() {
+    let (mut store, wire) = store(root(Uuid::new_v4(), "code"));
+    wire.refuses_as_too_old();
+    drop_connection(&mut store, &wire);
+    let sent = wire.sent().len();
+
+    let state = ConfigState::for_test(Default::default(), "/c".as_ref());
+    let config = miso_core::config::LoadedConfig {
+        config: Config::default(),
+        saved: (*state.saved).clone(),
+        env_locks: Default::default(),
+        warnings: Vec::new(),
+    };
+
+    assert!(!store.remote.reload(config, Default::default()));
+    assert_eq!(wire.sent().len(), sent);
+    assert_eq!(
+        store.take_notice(),
+        Some(TurnSummary::Error(
+            "could not reload: the daemon is not reachable".into()
+        ))
+    );
+}
+
+#[test]
+fn a_prompt_the_drop_left_unanswered_is_in_doubt_until_another_is_sent() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "code"));
+    let sent = store.submit("hi".into(), SubmissionSource::Picker).unwrap();
+    assert!(!store.prompt_in_doubt());
+    wire.reconnects_with(Ok(snapshot(root(id, "code"))));
+
+    drop_connection(&mut store, &wire);
+    assert!(store.prompt_in_doubt());
+
+    store.settle(sent);
+    store
+        .submit("again".into(), SubmissionSource::Picker)
+        .unwrap();
+    assert!(!store.prompt_in_doubt());
+}
+
+#[test]
 fn a_refusal_as_too_old_waits_for_the_runtime_to_give_up() {
     let (mut store, wire) = store(root(Uuid::new_v4(), "code"));
     wire.refuses_as_too_old();

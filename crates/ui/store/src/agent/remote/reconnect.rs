@@ -6,7 +6,7 @@
 //! A reloaded root opens in the configured Mode, so the store then asks for the Mode it was
 //! showing, and for the Model of a Session with no turns.
 
-use super::Remote;
+use super::{Link, Remote};
 use crate::turn::TurnSummary;
 use miso_client::{ClientCall, OpenParams, OpenStart, RequestParams, Snapshot};
 use miso_client::{reload_lost_mode, reload_lost_model};
@@ -76,6 +76,14 @@ impl ShownSettings {
         self
     }
 
+    /// For a Session opened in place of the one these were shown on, which has logged no Mode.
+    pub fn for_new_session(mut self) -> Self {
+        if let Some(mode) = &mut self.mode {
+            mode.logged = None;
+        }
+        self
+    }
+
     /// Forgets what `root` shows again.
     pub(super) fn shown_by(&mut self, root: &Session) {
         self.mode.take_if(|mode| mode.id == root.live().mode());
@@ -121,6 +129,13 @@ impl Remote {
                 reason: Rejection::UnknownSession,
             });
         }
+        if self
+            .asking
+            .take()
+            .is_some_and(|asked| failed.contains(&asked))
+        {
+            self.prompt_in_doubt = true;
+        }
         let shown = std::mem::take(&mut self.shown).or_of(self.replica.session());
         let start = self
             .reopen_id()
@@ -149,7 +164,7 @@ impl Remote {
             Reconnected::TooOld(why) => {
                 self.restarting = false;
                 self.shown = shown;
-                self.refused = Some(why);
+                self.link = Link::Refused(why);
                 self.reached = Some(Reached::Refused);
             }
             Reconnected::Failed(error) => {
@@ -188,9 +203,14 @@ impl Remote {
         self.reached.take()
     }
 
+    pub(in crate::agent) fn prompt_in_doubt(&self) -> bool {
+        self.prompt_in_doubt
+    }
+
     pub(in crate::agent) fn give_up(&mut self) {
-        if let Some(why) = self.refused.take() {
-            self.lose(&format!("lost the daemon: {why}"));
+        if let Link::Refused(why) = &self.link {
+            let lost = format!("lost the daemon: {why}");
+            self.lose(&lost);
             self.published = self.visible();
         }
     }

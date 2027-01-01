@@ -242,6 +242,8 @@ fn connect_answering(
     )
 }
 
+mod takeover;
+
 #[test]
 fn each_start_opens_with_its_open_start_the_clients_directory_and_environment() {
     let id = Uuid::new_v4();

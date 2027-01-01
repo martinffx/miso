@@ -9,8 +9,10 @@ use std::process::Command;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
-use miso_core::build::probe::{ProbeError, Probed, probe};
-use miso_core::fs_private::{read_private_file, replace_private_file};
+use miso_core::build::probe::{ProbeError, Probed, probe_taking};
+use miso_core::config::ThemeName;
+use miso_core::fs_private::replace_private_file;
+use miso_core::types::TurnId;
 use miso_core::view_state::Verbosity;
 use miso_ui_store::agent::awaiting;
 use miso_ui_store::agent::remote::{Reached, ShownSettings};
@@ -18,7 +20,7 @@ use miso_ui_store::composer::ComposerHandover;
 use miso_ui_store::turn::{TurnSummary, write_notice};
 use miso_ui_store::ui::{active_theme, verbosity};
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tuirealm::application::PollStrategy;
 use uuid::Uuid;
 
@@ -27,8 +29,9 @@ use super::run::Runtime;
 use super::steps::waiting_prompt_kind;
 use super::terminal::MisoTerminal;
 
-/// How long the binary on disk has to say which build it is.
-const PROBE_PATIENCE: Duration = Duration::from_secs(5);
+/// How long the binary on disk has to say which build it is. Long, as a system may check a new
+/// binary before its first run, and nothing but the relaunch waits.
+const PROBE_PATIENCE: Duration = Duration::from_secs(30);
 /// How long a key already read may take to reach the queue.
 const READ_GRACE: Duration = Duration::from_millis(5);
 /// More events than the queue holds when input stops.
@@ -48,13 +51,33 @@ pub struct Relaunch {
     pub restored: Option<Restored>,
 }
 
-/// A handover being taken over.
-pub struct Restored {
-    /// The file, deleted once its drafts are in the Composer.
-    pub path: PathBuf,
-    pub handover: Handover,
-    /// What to tell the user happened.
-    pub notice: String,
+/// What `miso --relaunched` was given.
+pub enum Restored {
+    /// A handover being taken over.
+    Drafts {
+        /// The file, deleted once its drafts are in the Composer.
+        path: PathBuf,
+        handover: Box<Handover>,
+        /// What to tell the user happened, if anything.
+        notice: Option<TurnSummary>,
+    },
+    /// A file that is not a handover this build can read: it is left as it is.
+    Unreadable { path: PathBuf },
+}
+
+/// The command that takes over from the handover in `path`.
+pub fn resume_command(path: &Path) -> String {
+    let path = path.display().to_string();
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+    // Quoted for the shell it is pasted into.
+    let path = if plain {
+        path
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    };
+    format!("miso --relaunched {path}")
 }
 
 /// A relaunch already made, so that it is not made again.
@@ -68,27 +91,51 @@ enum Tried {
 }
 
 /// What the Miso that replaces this one is given, as the file holds it. The reader may be a newer
-/// build, so unknown fields are ignored and missing ones take their default. It holds the user's
-/// private text, so it has no `Debug`.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
+/// build, so unknown fields are ignored and missing ones take their default. The two without one
+/// are what tells a handover from any other file, which is deleted once taken over. It holds the
+/// user's private text, so it has no `Debug`.
+#[derive(Serialize, Deserialize)]
 pub struct Handover {
-    /// The Session to reopen, none for a new one.
-    pub session: Option<Uuid>,
-    pub cwd: PathBuf,
-    pub settings: ShownSettings,
-    pub verbosity: Verbosity,
-    pub theme: String,
+    /// The form of the file.
+    miso_handover: u32,
     /// The version that wrote it.
-    version: Option<Version>,
+    version: Version,
+    /// The Session to reopen, none for a new one.
+    #[serde(default)]
+    pub session: Option<Uuid>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub settings: ShownSettings,
+    #[serde(default)]
+    pub verbosity: Verbosity,
+    #[serde(default, serialize_with = "theme_name", deserialize_with = "theme")]
+    pub theme: Option<ThemeName>,
+    #[serde(default)]
     composer: ComposerHandover,
+    #[serde(default)]
     tried: Vec<Tried>,
+    /// The restored turns already put in the Composer, by Session.
+    #[serde(default)]
+    inserted: Vec<(Uuid, TurnId)>,
+    /// A prompt's reply was lost in a drop, so the Daemon may have the prompt that is also a
+    /// draft.
+    #[serde(default)]
+    pub prompt_in_doubt: bool,
+}
+
+fn theme_name<S: Serializer>(theme: &Option<ThemeName>, to: S) -> Result<S::Ok, S::Error> {
+    theme.map(ThemeName::as_str).serialize(to)
+}
+
+fn theme<'de, D: Deserializer<'de>>(from: D) -> Result<Option<ThemeName>, D::Error> {
+    Ok(Option::<String>::deserialize(from)?.map(|name| ThemeName::parse(&name)))
 }
 
 impl Handover {
-    /// The handover in `path`. One that cannot be read is logged and left where it is.
+    /// The handover in `path`. Any other file is logged and left as it is, its mode included.
     pub fn read(path: &Path) -> Option<Self> {
-        let read = read_private_file(path)
+        let read = std::fs::read_to_string(path)
             .and_then(|text| serde_json::from_str(&text).map_err(io::Error::from));
         read.inspect_err(|error| {
             tracing::warn!(path = %path.display(), %error, "could not read the handover");
@@ -98,11 +145,7 @@ impl Handover {
 
     /// What `ours`, on a Daemon built as `daemon`, says of having taken over.
     pub fn notice(&self, ours: &Version, daemon: &Version) -> String {
-        let rose = self
-            .version
-            .as_ref()
-            .is_some_and(|old| ours.cmp_precedence(old).is_gt());
-        if !rose {
+        if !ours.cmp_precedence(&self.version).is_gt() {
             return format!("Restarted on miso {daemon}");
         }
         let mut package = ours.clone();
@@ -133,6 +176,13 @@ enum Pending {
 /// Replaces this process with the binary, given the handover file; returns only on failure.
 type Exec = Box<dyn FnMut(&Path, &Path) -> io::Error>;
 
+/// A takeover not yet drawn.
+struct TakenOver {
+    notice: Option<TurnSummary>,
+    /// The file to delete, none for one that is kept.
+    drafts: Option<PathBuf>,
+}
+
 /// The relaunch as the Runtime keeps it.
 pub(super) struct Relauncher {
     ours: Version,
@@ -141,8 +191,7 @@ pub(super) struct Relauncher {
     cwd: PathBuf,
     tried: Vec<Tried>,
     pending: Pending,
-    /// The handover file and notice of a takeover not yet drawn.
-    taken_over: Option<(PathBuf, String)>,
+    taken_over: Option<TakenOver>,
     pub(super) exec: Exec,
 }
 
@@ -159,7 +208,11 @@ fn probe_off_the_loop(exe: PathBuf) -> Receiver<Result<Probed, ProbeError>> {
     // A thread that cannot start drops the sender, which the step reads as a failure.
     let _ = std::thread::Builder::new()
         .name("miso-relaunch-probe".into())
-        .spawn(move || answer.send(probe(&exe, PROBE_PATIENCE)));
+        // Asked as it will be run: a binary from before `--relaunched` fails on the option.
+        .spawn(move || {
+            let takes = ["--relaunched", "probe"];
+            answer.send(probe_taking(&exe, &takes, PROBE_PATIENCE))
+        });
     probed
 }
 
@@ -167,12 +220,30 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Makes this Runtime able to relaunch, and takes over what was handed to it.
     pub(crate) fn set_relaunch(&mut self, relaunch: Relaunch) {
         let mut tried = Vec::new();
-        let taken_over = relaunch.restored.map(|restored| {
-            self.composer_store
-                .borrow_mut()
-                .import(restored.handover.composer);
-            tried = restored.handover.tried;
-            (restored.path, restored.notice)
+        let taken_over = relaunch.restored.map(|restored| match restored {
+            Restored::Drafts {
+                path,
+                handover,
+                notice,
+            } => {
+                self.composer_store.borrow_mut().import(handover.composer);
+                self.agent.borrow_mut().skip_restorations(handover.inserted);
+                tried = handover.tried;
+                TakenOver {
+                    notice,
+                    drafts: Some(path),
+                }
+            }
+            Restored::Unreadable { path } => {
+                let message = format!(
+                    "could not read the drafts handed over in {}; the file is kept",
+                    path.display()
+                );
+                TakenOver {
+                    notice: Some(TurnSummary::Error(message)),
+                    drafts: None,
+                }
+            }
         });
         self.relauncher = Some(Relauncher {
             ours: relaunch.ours,
@@ -189,15 +260,19 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Once a takeover has been drawn, its drafts are in the Composer: says so and deletes the
     /// file.
     pub(super) fn finish_takeover(&mut self) {
-        let Some((path, notice)) = self
+        let Some(TakenOver { notice, drafts }) = self
             .relauncher
             .as_mut()
             .and_then(|relauncher| relauncher.taken_over.take())
         else {
             return;
         };
-        write_notice(&self.agent, &self.ui, TurnSummary::Notice(notice));
-        remove(&path);
+        if let Some(notice) = notice {
+            write_notice(&self.agent, &self.ui, notice);
+        }
+        if let Some(path) = drafts {
+            remove(&path);
+        }
     }
 
     /// Takes a pending relaunch as far as it can go. An error means the terminal could not be
@@ -291,9 +366,9 @@ impl<T: MisoTerminal> Runtime<T> {
             Trigger::Build(build) => Tried::Daemon(build.clone()),
             Trigger::Refused => Tried::Refused(on_disk.clone()),
         };
-        // A binary of this version would be refused again.
+        // A binary no newer than this one would be refused again.
         if matches!(trigger, Trigger::Refused)
-            && (on_disk.cmp_precedence(&relauncher.ours).is_eq()
+            && (!on_disk.cmp_precedence(&relauncher.ours).is_gt()
                 || relauncher.tried.contains(&tried))
         {
             self.stay(&trigger, "the binary on disk is no newer");
@@ -314,9 +389,7 @@ impl<T: MisoTerminal> Runtime<T> {
             relauncher.pending = Pending::Wanted(trigger);
             return self.take_input_back();
         }
-        let path = relauncher
-            .dir
-            .join(format!("relaunch-{}.json", std::process::id()));
+        let path = unused_path(&relauncher.dir);
         if let Err(error) = self.write_handover(relauncher, &tried, &path) {
             self.take_input_back()?;
             self.stay(&trigger, &format!("could not keep the drafts: {error}"));
@@ -334,8 +407,15 @@ impl<T: MisoTerminal> Runtime<T> {
         crash::write_out();
         let error = (relauncher.exec)(&relauncher.exe, &path);
         if let Some(terminal) = self.terminal.as_mut() {
-            // The file is kept if this fails: nothing else holds the drafts then.
-            terminal.resume()?;
+            // The file is kept: nothing else holds the drafts then.
+            terminal.resume().map_err(|resume| {
+                let message = format!(
+                    "could not relaunch ({error}) or take the terminal back ({resume}); \
+                     to get your drafts back, run: {}",
+                    resume_command(&path)
+                );
+                io::Error::new(resume.kind(), message)
+            })?;
         }
         self.take_input_back()?;
         remove(&path);
@@ -379,18 +459,33 @@ impl<T: MisoTerminal> Runtime<T> {
             let agent = self.agent.borrow();
             let ui = self.ui.borrow();
             Handover {
+                miso_handover: 1,
+                version: relauncher.ours.clone(),
                 session: agent.reopen_id(),
-                cwd: relauncher.cwd.clone(),
+                cwd: Some(relauncher.cwd.clone()),
                 settings: agent.shown_settings(),
                 verbosity: ui.select(verbosity),
-                theme: ui.select(active_theme).as_str().to_owned(),
-                version: Some(relauncher.ours.clone()),
+                theme: Some(ThemeName::parse(ui.select(active_theme).as_str())),
                 composer: self.composer_store.borrow().export(),
                 tried: all_tried,
+                inserted: agent.inserted_restorations(),
+                prompt_in_doubt: agent.prompt_in_doubt(),
             }
         };
         replace_private_file(path, &serde_json::to_vec(&handover)?)
     }
+}
+
+/// This process's handover file in `dir`, past any kept from the takeover that started it.
+fn unused_path(dir: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let mut path = dir.join(format!("relaunch-{pid}.json"));
+    let mut next = 1;
+    while path.exists() {
+        path = dir.join(format!("relaunch-{pid}-{next}.json"));
+        next += 1;
+    }
+    path
 }
 
 fn remove(path: &Path) {

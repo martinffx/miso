@@ -90,6 +90,24 @@ impl Pty {
         }
     }
 
+    /// Waits until each of `texts` is written, in whatever order, and returns what was.
+    pub(crate) fn wait_for_all(&mut self, texts: &[&str]) -> String {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let read = String::from_utf8_lossy(&self.unread);
+            if texts.iter().all(|text| read.contains(text)) {
+                let read = read.into_owned();
+                self.unread.clear();
+                return read;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.output.recv_timeout(left) {
+                Ok(bytes) => self.unread.extend(bytes),
+                Err(error) => panic!("not all of {texts:?} on the terminal ({error}): {read:?}"),
+            }
+        }
+    }
+
     pub(crate) fn wait_exit(&mut self) -> ExitStatus {
         let started = Instant::now();
         loop {

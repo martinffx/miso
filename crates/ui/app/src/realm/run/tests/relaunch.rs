@@ -17,9 +17,25 @@ use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
 use tuirealm::listener::{Poll, PortResult};
 
 const OURS: &str = "0.2.0+old";
+/// Longer than the binary has to answer.
+const PATIENCE: Duration = Duration::from_secs(40);
 
 fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
+}
+
+/// A handover in `dir` with `fields` beside what makes it one, read as the new image reads it.
+fn handed(dir: &Path, fields: &str) -> Restored {
+    let path = dir.join("handover.json");
+    let json = format!(r#"{{"miso_handover":1,"version":"0.2.0",{fields}}}"#);
+    miso_core::fs_private::replace_private_file(&path, json.as_bytes()).unwrap();
+    let handover = Handover::read(&path).expect("a handover");
+    let notice = handover.notice(&version("0.3.0+new"), &version("0.3.0+new"));
+    Restored::Drafts {
+        path,
+        handover: Box::new(handover),
+        notice: Some(TurnSummary::Notice(notice)),
+    }
 }
 
 /// What the fake exec was given: the handover file, as it was when it was called.
@@ -35,16 +51,20 @@ struct Rig {
     dir: TempDir,
 }
 
-/// A binary that says it is `answer`. A child writes it, so that no test thread ever holds it
+/// A binary that says it is `answer` whatever it is asked. A child writes it, so that no test thread ever holds it
 /// open for writing (`ETXTBSY`).
 fn binary(dir: &Path, answer: &str) -> PathBuf {
+    script(dir, &format!("echo \"{answer}\""))
+}
+
+fn script(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("miso");
     let written = std::process::Command::new("sh")
         .args([
             "-c",
-            r#"printf '#!/bin/sh\necho "%s"\n' "$1" > "$2" && chmod 755 "$2""#,
+            r#"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""#,
         ])
-        .args(["sh", answer])
+        .args(["sh", body])
         .arg(&path)
         .status()
         .unwrap();
@@ -125,7 +145,7 @@ impl Rig {
     /// Runs the loop's relaunch step until `done`, or long enough for the binary to have answered.
     fn run_until(&mut self, done: impl Fn(&Self) -> bool) {
         let started = Instant::now();
-        while !done(self) && started.elapsed() < Duration::from_secs(10) {
+        while !done(self) && started.elapsed() < PATIENCE {
             self.harness.model.draw();
             self.harness.model.relaunch_step().unwrap();
             std::thread::sleep(Duration::from_millis(2));
@@ -226,14 +246,7 @@ fn a_daemon_build_is_relaunched_for_only_once() {
 #[test]
 fn a_build_the_handover_says_was_tried_is_not_relaunched_for() {
     let mut rig = Rig::taking_over("miso 0.3.0", |dir| {
-        let path = dir.join("handover.json");
-        let json = r#"{"tried":[{"Daemon":"0.4.0+b"}]}"#;
-        miso_core::fs_private::replace_private_file(&path, json.as_bytes()).unwrap();
-        Some(Restored {
-            handover: Handover::read(&path).unwrap(),
-            path,
-            notice: String::new(),
-        })
+        Some(handed(dir, r#""tried":[{"Daemon":"0.4.0+b"}]"#))
     });
 
     rig.reconnect_to("0.4.0+b");
@@ -290,10 +303,9 @@ fn a_prompt_the_drop_left_unanswered_is_handed_over_as_a_draft() {
     rig.reconnect_to("0.3.0+new");
     rig.relaunch();
 
-    assert_eq!(
-        rig.execed.borrow()[0].json["composer"]["drafts"][0]["text"],
-        "hi"
-    );
+    let handover = &rig.execed.borrow()[0].json;
+    assert_eq!(handover["composer"]["drafts"][0]["text"], "hi");
+    assert_eq!(handover["prompt_in_doubt"], true);
 }
 
 #[test]
@@ -356,14 +368,7 @@ fn refused_as_too_old_relaunches_past_an_open_question() {
 #[test]
 fn a_refusal_already_relaunched_for_is_not_relaunched_for_again() {
     let mut rig = Rig::taking_over("miso 0.3.0", |dir| {
-        let path = dir.join("handover.json");
-        let json = r#"{"tried":[{"Refused":"0.3.0"}]}"#;
-        miso_core::fs_private::replace_private_file(&path, json.as_bytes()).unwrap();
-        Some(Restored {
-            handover: Handover::read(&path).unwrap(),
-            path,
-            notice: String::new(),
-        })
+        Some(handed(dir, r#""tried":[{"Refused":"0.3.0"}]"#))
     });
 
     rig.refused_as_too_old();
@@ -373,36 +378,35 @@ fn a_refusal_already_relaunched_for_is_not_relaunched_for_again() {
     assert!(rig.harness.model.agent.borrow().is_closed());
 }
 
+const DRAFT: &str = r#""composer":{"drafts":[{"text":"unsent","cursor":2}]}"#;
+
 #[test]
-fn a_takeover_restores_the_drafts_then_says_so_and_deletes_the_file() {
-    let mut file = PathBuf::new();
-    let mut rig = Rig::taking_over("miso 0.3.0", |dir| {
-        let path = dir.join("handover.json");
-        let json = r#"{"composer":{"drafts":[{"text":"unsent","cursor":2}]},"version":"0.2.0"}"#;
-        miso_core::fs_private::replace_private_file(&path, json.as_bytes()).unwrap();
-        file = path.clone();
-        let handover = Handover::read(&path).unwrap();
-        let notice = handover.notice(&version("0.3.0+new"), &version("0.3.0+new"));
-        Some(Restored {
-            handover,
-            path,
-            notice,
-        })
-    });
-    assert_eq!(rig.harness.model.composer_text(), "unsent");
-    assert!(file.exists(), "not before it is drawn");
+fn a_takeover_deletes_the_file_only_once_its_drafts_are_drawn() {
+    for fail_draw in [true, false] {
+        let mut rig = Rig::taking_over("miso 0.3.0", |dir| Some(handed(dir, DRAFT)));
+        let file = rig.dir.path().join("handover.json");
+        assert_eq!(rig.harness.model.composer_text(), "unsent");
+        rig.harness.model.terminal.as_mut().unwrap().fail_draw = fail_draw;
+        let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        rig.harness.model.set_external_quit(quit);
 
-    rig.harness.model.draw();
-    rig.harness.model.finish_takeover();
+        let ran = rig.harness.model.run_loop();
 
-    assert!(!file.exists());
-    let frame = rig.harness.frame();
-    assert!(frame.contains("Updated to miso 0.3.0"), "{frame}");
+        assert_eq!(ran.is_err(), fail_draw);
+        assert_eq!(file.exists(), fail_draw, "kept while nothing is drawn");
+        if !fail_draw {
+            let frame = rig.harness.frame();
+            assert!(frame.contains("Updated to miso 0.3.0"), "{frame}");
+        }
+    }
 }
 
 #[test]
 fn a_takeover_whose_version_did_not_rise_says_it_restarted() {
-    let handover = Handover::default();
+    let dir = TempDir::new().unwrap();
+    let Restored::Drafts { handover, .. } = handed(dir.path(), DRAFT) else {
+        panic!("drafts");
+    };
 
     let notice = handover.notice(&version("0.2.0+a"), &version("0.2.0+b"));
 
@@ -410,13 +414,141 @@ fn a_takeover_whose_version_did_not_rise_says_it_restarted() {
 }
 
 #[test]
-fn an_unreadable_handover_is_left_where_it_is() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("handover.json");
-    std::fs::write(&path, "{").unwrap();
+fn a_file_that_is_not_a_handover_is_left_as_it_is() {
+    for contents in ["{", "{}", r#"{"name":"x","version":"1.0.0"}"#] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("package.json");
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    assert!(Handover::read(&path).is_none());
-    assert!(path.exists());
+        assert!(Handover::read(&path).is_none(), "{contents}");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "{contents}");
+    }
+}
+
+#[test]
+fn an_unreadable_handover_is_named_kept_and_never_written_over() {
+    let name = format!("relaunch-{}.json", std::process::id());
+    let mut kept = PathBuf::new();
+    let mut rig = Rig::taking_over("miso 0.3.0", |dir| {
+        std::fs::create_dir(dir.join("run")).unwrap();
+        // Where this process would write its own.
+        kept = dir.join("run").join(&name);
+        std::fs::write(&kept, "from a newer miso").unwrap();
+        Some(Restored::Unreadable { path: kept.clone() })
+    });
+
+    rig.harness.model.draw();
+    rig.harness.model.finish_takeover();
+
+    let frame = rig.harness.frame();
+    assert!(frame.contains("could not read the drafts"), "{frame}");
+    // The path wraps.
+    let unwrapped: String = frame.split_whitespace().collect();
+    assert!(unwrapped.contains(&kept.display().to_string()), "{frame}");
+
+    rig.reconnect_to("0.3.0+new");
+    rig.relaunch();
+
+    assert_ne!(rig.execed.borrow()[0].path, kept);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "from a newer miso");
+}
+
+#[test]
+fn refused_as_too_old_with_an_older_binary_does_not_relaunch() {
+    let mut rig = Rig::new("miso 0.1.9");
+
+    rig.refused_as_too_old();
+    rig.run_until(|rig| rig.harness.model.agent.borrow().is_closed());
+
+    assert_eq!(rig.execs(), 0);
+    assert!(rig.harness.model.agent.borrow().is_closed());
+}
+
+#[test]
+fn a_binary_that_does_not_take_a_handover_is_not_relaunched_onto() {
+    let mut rig = Rig::new("miso 0.3.0");
+    // As an older build answers an option it does not know.
+    script(
+        rig.dir.path(),
+        "[ \"$1\" = --relaunched ] && exit 2\necho 'miso 0.3.0'",
+    );
+
+    rig.reconnect_to("0.3.0+new");
+    rig.run_until(|rig| rig.harness.model.turn_summary() != TurnSummary::Idle);
+
+    assert_eq!(rig.execs(), 0);
+    let frame = rig.harness.frame();
+    assert!(frame.contains("could not relaunch"), "{frame}");
+}
+
+#[test]
+fn a_terminal_that_cannot_be_taken_back_keeps_the_file_and_names_the_command() {
+    let mut rig = Rig::new("miso 0.3.0");
+    rig.harness.model.terminal.as_mut().unwrap().fail_resume = true;
+    rig.type_draft("unsent", 2);
+    rig.reconnect_to("0.3.0+new");
+
+    let started = Instant::now();
+    let error = loop {
+        if let Err(error) = rig.harness.model.relaunch_step() {
+            break error;
+        }
+        assert!(started.elapsed() < PATIENCE, "no error");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+
+    let file = rig.execed.borrow()[0].path.clone();
+    assert!(file.exists());
+    let command = format!("miso --relaunched {}", file.display());
+    assert!(error.to_string().contains(&command), "{error}");
+}
+
+#[test]
+fn the_restored_turns_already_inserted_are_handed_over_and_taken_over() {
+    let session = uuid::Uuid::new_v4();
+    let turn = miso_core::types::TurnId::new_v4();
+    let mut rig = Rig::new("miso 0.3.0");
+    let restored = miso_core::types::RestoredUserTurn {
+        turn_id: turn,
+        items: vec!["restored".into()],
+    };
+    {
+        let mut agent = rig.harness.model.agent.borrow_mut();
+        agent.offer_restorations(session, [&restored]);
+        agent.take_restorations();
+    }
+
+    rig.reconnect_to("0.3.0+new");
+    rig.relaunch();
+
+    let inserted = rig.execed.borrow()[0].json["inserted"].clone();
+    assert_eq!(inserted, serde_json::json!([[session, turn]]));
+    let next = Rig::taking_over("miso 0.3.0", |dir| {
+        Some(handed(dir, &format!(r#""inserted":{inserted}"#)))
+    });
+    let agent = next.harness.model.agent.borrow();
+    assert_eq!(agent.inserted_restorations(), [(session, turn)]);
+}
+
+#[test]
+fn the_verbosity_and_theme_are_handed_over() {
+    let mut rig = Rig::new("miso 0.3.0");
+    {
+        let mut ui = rig.harness.model.ui.borrow_mut();
+        ui.dispatch(UiAction::ToggleVerbosity);
+        ui.dispatch(UiAction::Theme(miso_core::config::ThemeName::Dracula));
+    }
+
+    rig.reconnect_to("0.3.0+new");
+    rig.relaunch();
+
+    let handover = &rig.execed.borrow()[0].json;
+    assert_eq!(handover["verbosity"], "verbose");
+    assert_eq!(handover["theme"], "dracula");
 }
 
 /// A terminal with one key read and not applied.

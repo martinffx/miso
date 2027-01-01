@@ -92,6 +92,18 @@ enum Files {
     Found(Vec<FileReference>),
 }
 
+/// Whether the Daemon can be reached.
+#[derive(Debug, Default)]
+enum Link {
+    #[default]
+    Connected,
+    /// The Daemon refused this build as too old, for this reason, until the Runtime relaunches or
+    /// gives up: nothing is sent.
+    Refused(String),
+    /// The connection dropped and connecting again failed.
+    Lost,
+}
+
 /// Where the Git Snapshot the Runtime asked the Daemon for has got to. At most one is out: the
 /// Runtime's probe schedule asks for the next only after this one is taken.
 #[derive(Debug, PartialEq)]
@@ -132,15 +144,16 @@ pub(super) struct Remote {
     appeared: Vec<TurnId>,
     /// The Composer submissions this store sent.
     submissions: HashSet<SubmissionId>,
-    /// The connection dropped and connecting again failed.
-    lost: bool,
+    link: Link,
+    /// The latest prompt sent and not answered.
+    asking: Option<RequestId>,
+    /// A drop lost the reply to a prompt, and none was sent since.
+    prompt_in_doubt: bool,
     /// `/restart` asked the Daemon to stop: the next successful reconnect reports the build it
     /// came back on.
     restarting: bool,
     /// What the last reconnect reached, waiting for the Runtime to take it.
     reached: Option<Reached>,
-    /// Why the Daemon refused this build as too old, until the Runtime relaunches or gives up.
-    refused: Option<String>,
     /// The Mode and Model shown before a drop, until the root shows them again.
     shown: ShownSettings,
     /// A UI notice received from the Daemon, waiting for the next frame to take it.
@@ -157,7 +170,7 @@ impl std::fmt::Debug for Remote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Remote")
             .field("root", &self.root)
-            .field("lost", &self.lost)
+            .field("link", &self.link)
             .finish_non_exhaustive()
     }
 }
@@ -179,10 +192,11 @@ impl Remote {
             entitled: HashSet::new(),
             appeared: Vec::new(),
             submissions: HashSet::new(),
-            lost: false,
+            link: Link::Connected,
+            asking: None,
+            prompt_in_doubt: false,
             restarting: false,
             reached: None,
-            refused: None,
             shown: ShownSettings::default(),
             notice: None,
             reloading: None,
@@ -208,7 +222,7 @@ impl Remote {
     }
 
     pub(super) fn is_lost(&self) -> bool {
-        self.lost
+        matches!(self.link, Link::Lost)
     }
 
     /// The root the frame pins.
@@ -224,7 +238,7 @@ impl Remote {
         reply: ReplySender,
         action: Action,
     ) -> bool {
-        if self.lost || self.refused.is_some() {
+        if !matches!(self.link, Link::Connected) {
             return false;
         }
         self.shown.overridden_by(&action);
@@ -233,6 +247,8 @@ impl Remote {
         | Action::SubmitShell { submission_id, .. } = &action
         {
             self.submissions.insert(*submission_id);
+            self.asking = Some(request_id);
+            self.prompt_in_doubt = false;
         }
         if matches!(action, Action::SetYolo(true)) {
             self.yolo_asked = Some(request_id);
@@ -336,7 +352,7 @@ impl Remote {
 
     /// Sends `/reload` with the Client config to apply once the Daemon answers successfully.
     pub(super) fn reload(&mut self, config: LoadedConfig, model_names: ModelNames) -> bool {
-        if self.lost || self.reloading.is_some() {
+        if !matches!(self.link, Link::Connected) || self.reloading.is_some() {
             self.notice = Some(TurnSummary::Error(
                 "could not reload: the daemon is not reachable".into(),
             ));
@@ -471,6 +487,7 @@ impl Remote {
         let Some(sender) = self.replies.remove(&id) else {
             return;
         };
+        self.asking.take_if(|asked| *asked == id);
         if matches!(reply, Reply::Rejected { .. }) {
             self.yolo_refused(id);
         } else if self.yolo_asked == Some(id) {
@@ -672,7 +689,7 @@ impl Remote {
 
     /// The connection is gone for good: nothing more is sent or answered.
     fn lose(&mut self, message: &str) {
-        self.lost = true;
+        self.link = Link::Lost;
         self.abandon_git();
         self.abandon_files();
         // Dropping the senders settles every pending request as failed.

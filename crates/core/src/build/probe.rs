@@ -42,8 +42,14 @@ pub enum ProbeError {
 /// Runs `exe --version`, killing it if it has not answered within `timeout`. Blocks for at most
 /// about that long, so never call it from the UI's frame loop.
 pub fn probe(exe: &Path, timeout: Duration) -> Result<Probed, ProbeError> {
+    probe_taking(exe, &[], timeout)
+}
+
+/// `probe` with `args` before `--version`, which a build that does not know them fails on.
+pub fn probe_taking(exe: &Path, args: &[&str], timeout: Duration) -> Result<Probed, ProbeError> {
     let mut command = Command::new(exe);
     command
+        .args(args)
         .arg("--version")
         .current_dir("/")
         .stdin(Stdio::null())

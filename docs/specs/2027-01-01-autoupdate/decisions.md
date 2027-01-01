@@ -52,3 +52,10 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Why:** The daemon ends its own cut-off work when its Mode is gone, because another Mode may offer tools it was not to have (`resume.rs`). Under a new id, a Cancel that had already been applied could stop the prompt typed after it.
 - **Changes to the ACP contract:** "Held input is handled in order" now has this exception (`docs/specs/2026-12-16-miso-acp/design.md`).
 - **Source:** `feat/autoupdate-clients`, batch 1 second review; Resolver
+
+## T6 review: what counts as a handover, and when a relaunch is refused
+
+- **Answer:** A handover file must carry a marker and the writer's version; any other file is left untouched. The probe before a relaunch runs `--relaunched probe --version`, so a binary that lacks the option is refused, and it waits up to 30 seconds. A TUI refused as too old does not relaunch onto an older binary either. Text already put back from a stopped prompt is handed over as such, so it does not come back twice. A Session that no longer exists is replaced by a new one that holds the drafts. An unreadable handover is named in a notice and kept. When the daemon is from another miso, that warning stands instead of the restart notice.
+- **Accepted:** A prompt whose reply was lost in the drop is handed over as a draft, and the notice says that it may already have been sent. Session turns carry no submission id, so it cannot be told reliably.
+- **Why:** The worst outcomes are losing unsent text and sending a prompt twice.
+- **Source:** `feat/autoupdate-clients`, batch 2 review

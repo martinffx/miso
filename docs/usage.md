@@ -438,12 +438,16 @@ of another build, as after `/restart`, or to one that is too old to accept it. I
 keeps your unsent drafts (a Subagent's too), each cursor, the Composer history,
 the Session and the Mode, and a Session with no turns keeps its model. Open panels
 close and the transcript returns to the bottom. It then reads
-`Updated to miso X.Y.Z`. Flags such as `--yolo` are not carried over.
+`Updated to miso X.Y.Z`, unless the daemon is of yet another version, which the
+line about that says instead. Flags such as `--yolo` are not carried over. If a
+prompt's answer was lost when the connection dropped, its text is still in the
+Composer and the notice says it may already have been sent.
 
 The move waits while a question, an approval or a plan review is on screen, and
 while a prompt you sent has not been answered, unless the daemon no longer accepts
-this build. If the new binary cannot run, the drafts cannot be saved or it cannot
-be started, the terminal stays as it is and says why.
+this build. If the new binary cannot run or is too old to take the drafts over,
+they cannot be saved or it cannot be started, the terminal stays as it is and
+says why.
 
 If the new `miso` starts and then fails, for example on a bad `miso.toml`, your
 drafts are kept and it prints the command that brings them back:
@@ -451,6 +455,9 @@ drafts are kept and it prints the command that brings them back:
 ```bash
 miso --relaunched <file>
 ```
+
+If the Session is no longer there, your drafts open in a new one. A file Miso
+cannot read is left as it is, and it says where.
 
 ## One prompt from the shell
 

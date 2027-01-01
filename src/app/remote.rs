@@ -37,6 +37,7 @@ use miso_ui::exit_summary::{self, ResumableSession};
 use miso_ui::{CrashReports, Handover, LoadWarning, Relaunch, Restored};
 use miso_ui_store::AgentStore;
 use miso_ui_store::agent::remote::{DaemonConnection, Reconnected};
+use miso_ui_store::turn::TurnSummary;
 use ratatui::text::Line;
 
 /// What the daemon-build startup is given.
@@ -66,6 +67,11 @@ impl TakeOver {
         Self { path, handover }
     }
 
+    /// The directory a new Session opens in, as the TUI that handed over had it.
+    fn cwd(&self) -> Option<PathBuf> {
+        self.handover.as_ref()?.cwd.clone()
+    }
+
     /// Makes `inputs` those of the TUI that handed over.
     fn apply_to(&self, inputs: &mut ClientInputs<'_>) {
         let Some(handover) = &self.handover else {
@@ -74,11 +80,13 @@ impl TakeOver {
         inputs.start = handover
             .session
             .map_or(StartupSessionMode::New, StartupSessionMode::Resume);
-        if !handover.cwd.as_os_str().is_empty() {
-            inputs.cwd = handover.cwd.clone();
+        if let Some(cwd) = &handover.cwd {
+            inputs.cwd = cwd.clone();
         }
         inputs.options.verbosity = Some(handover.verbosity);
-        inputs.theme = ThemeName::parse(&handover.theme);
+        if let Some(theme) = handover.theme {
+            inputs.theme = theme;
+        }
     }
 }
 
@@ -87,31 +95,22 @@ impl TakeOver {
 /// once the terminal is back. `exe` is the recorded path of this binary, which a Daemon is
 /// started from and a relaunch execs.
 pub async fn run(
-    mut inputs: ClientInputs<'_>,
+    inputs: ClientInputs<'_>,
     version: semver::Version,
     exe: PathBuf,
     take_over: Option<TakeOver>,
 ) -> io::Result<()> {
-    if let Some(take_over) = &take_over {
-        take_over.apply_to(&mut inputs);
-    }
-    let cwd = inputs.cwd.clone();
+    let cwd = take_over
+        .as_ref()
+        .and_then(TakeOver::cwd)
+        .unwrap_or_else(|| inputs.cwd.clone());
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    let mut app = ClientApp::connect(
+    let (mut app, restored) = ClientApp::connect_taking_over(
         Target::current(version.clone(), Arc::new(DetachedDaemon(exe.clone()))),
         inputs,
+        take_over,
         ask_to_restart,
     )?;
-    let restored = take_over.and_then(|TakeOver { path, handover }| {
-        let handover = handover?;
-        app.store.restore_settings(handover.settings.clone());
-        let notice = handover.notice(&version, &app.daemon);
-        Some(Restored {
-            path,
-            handover,
-            notice,
-        })
-    });
     app.ui.relaunch = Some(Relaunch {
         ours: version,
         exe,
@@ -162,16 +161,72 @@ pub(crate) struct ClientApp {
     ended: Ended,
     /// The build of the Daemon connected to.
     daemon: semver::Version,
+    /// That Daemon's package version is not this build's, which a line on the screen says.
+    other_miso: bool,
+    /// The Session named was not there, and a new one was opened.
+    replaced: bool,
 }
 
 impl ClientApp {
+    /// `connect`, as the TUI `take_over` names where there is one, and what the UI is to take over.
+    pub(crate) fn connect_taking_over(
+        target: Target,
+        mut inputs: ClientInputs<'_>,
+        take_over: Option<TakeOver>,
+        agree: impl Fn() -> bool,
+    ) -> io::Result<(Self, Option<Restored>)> {
+        if let Some(take_over) = &take_over {
+            take_over.apply_to(&mut inputs);
+        }
+        let version = target.version.clone();
+        let mut app = Self::connect_as(target, inputs, agree, take_over.is_some())?;
+        let restored = take_over.map(|TakeOver { path, handover }| {
+            let Some(handover) = handover else {
+                return Restored::Unreadable { path };
+            };
+            let mut settings = handover.settings.clone();
+            let mut said = Vec::new();
+            // It would hide the line that says the Daemon is of another miso.
+            if !app.other_miso {
+                said.push(handover.notice(&version, &app.daemon));
+            }
+            if app.replaced {
+                settings = settings.for_new_session();
+                said.push(
+                    "the session could not be found, so this is a new one with your drafts".into(),
+                );
+            }
+            if handover.prompt_in_doubt {
+                said.push("your last prompt may already have been sent".into());
+            }
+            app.store.restore_settings(settings);
+            Restored::Drafts {
+                path,
+                handover: Box::new(handover),
+                notice: (!said.is_empty()).then(|| TurnSummary::Notice(said.join("; "))),
+            }
+        });
+        Ok((app, restored))
+    }
+
     /// Connects to `target` (starting the Daemon when none is listening), opens the Session
     /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it. A Daemon too
     /// old for this build is stopped first if `agree` says so, which is asked once.
+    #[cfg(test)]
     pub(crate) fn connect(
         target: Target,
         inputs: ClientInputs<'_>,
         agree: impl Fn() -> bool,
+    ) -> io::Result<Self> {
+        Self::connect_as(target, inputs, agree, false)
+    }
+
+    /// `connect`, opening a new Session where `or_new` and the one named is not there.
+    fn connect_as(
+        target: Target,
+        inputs: ClientInputs<'_>,
+        agree: impl Fn() -> bool,
+        or_new: bool,
     ) -> io::Result<Self> {
         let ClientInputs {
             theme,
@@ -182,18 +237,29 @@ impl ClientApp {
             cwd,
             env,
         } = inputs;
-        let open = OpenParams {
+        let mut open = OpenParams {
             start: open_start(start),
             cwd,
             env: env.utf8_vars(),
         };
+        let mut replaced = false;
         let Seated {
             client,
             standing,
             daemon_version,
             opened,
             mut snapshot,
-        } = open_asking(&target, &open, agree).map_err(io::Error::other)?;
+        } = match open_asking(&target, &open, &agree) {
+            // A drafts handover is no use without a Session to put it in.
+            Err(ConnectError::NotFound(_)) if or_new => {
+                replaced = true;
+                open.start = OpenStart::New;
+                open_asking(&target, &open, &agree)
+            }
+            seated => seated,
+        }
+        .map_err(io::Error::other)?;
+        let other_miso = matches!(standing, Standing::Other(_));
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
             let off = if yolo {
@@ -257,16 +323,15 @@ impl ClientApp {
             store,
             ended,
             daemon: daemon_version,
+            other_miso,
+            replaced,
         })
     }
 
     /// Runs the UI. The Session stays in the Daemon when it ends.
     pub(crate) async fn run(self) -> io::Result<()> {
         let Self {
-            ui,
-            store,
-            ended,
-            daemon: _,
+            ui, store, ended, ..
         } = self;
         let quit = Arc::new(AtomicBool::new(false));
         // Declared before anything that can fail, so an early way out still reports.

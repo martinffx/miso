@@ -40,6 +40,17 @@ impl Install {
         std::fs::write(&new, script).expect("write the script");
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         std::fs::rename(&new, &self.path).expect("install");
+        // A system may check a new executable before its first run, for longer than a Daemon
+        // has to start. Run it once here, so the test does not wait on that.
+        let mut first = self.home.command_for(&self.path);
+        assert!(
+            first
+                .arg("--version")
+                .output()
+                .expect("run it")
+                .status
+                .success()
+        );
     }
 
     /// Shuts the Daemon down, as `/restart` does, with the draft left as it is.
@@ -73,6 +84,18 @@ fn draft(tui: &mut Pty) {
     tui.wait_for(&format!("{CURSOR}w"));
 }
 
+/// Waits until the Daemon has no work left to continue on the home's one Session.
+fn wait_until_stopped(home: &Home) {
+    let mut conn = Conn::connect(&home.socket()).expect("the daemon is up");
+    conn.hello();
+    let listed = conn.call("sessions", json!({})).expect("sessions");
+    let id = harness::session_id(&listed["Sessions"][0]["id"]);
+    conn.open_resume(home, id).expect("open");
+    harness::eventually("the turn is stopped", || {
+        (conn.attach(id)["session"]["continuation"] == json!("Stopped")).then_some(())
+    });
+}
+
 /// Types "X" at the cursor and submits, so the transcript shows the whole draft at once.
 fn submit_with_a_mark_at_the_cursor(tui: &mut Pty) {
     tui.type_in("X\r");
@@ -91,7 +114,8 @@ fn a_restart_onto_another_build_keeps_the_draft_cursor_session_and_plan_mode() {
     tui.type_in("!echo earlier\r");
     install.home.proxy.wait_for_connections(1);
     tui.type_in("\x1b");
-    tui.wait_for("nterrupted");
+    // Asked of the Daemon: what the working line shows as it stops is a matter of timing.
+    wait_until_stopped(&install.home);
     draft(&mut tui);
     install.replace("MISO_TEST_BUILD=0.3.0 exec \"$MISO\" \"$@\"");
     install.restart();
@@ -99,15 +123,9 @@ fn a_restart_onto_another_build_keeps_the_draft_cursor_session_and_plan_mode() {
     // The old image gives the terminal back, and the new one takes it.
     tui.wait_for("\x1b[?1049l");
     tui.wait_for("\x1b[?1049h");
-    let first = tui.wait_for("Updated");
-    assert!(first.contains("echo earlier"), "the Session: {first:?}");
-    // The cursor, on the "w", splits the draft.
-    assert!(
-        first.contains("hello") && first.contains("orld"),
-        "the draft: {first:?}"
-    );
-    assert!(first.contains("plan mode"), "Plan Mode: {first:?}");
-    tui.wait_for("0.3.0");
+    // In whatever order they are drawn: the Mode is asked for again once the TUI is up. The
+    // cursor, on the "w", splits the draft.
+    tui.wait_for_all(&["Updated", "0.3.0", "plan", "echo earlier", "hello", "orld"]);
     submit_with_a_mark_at_the_cursor(&mut tui);
     assert_eq!(install.handovers(), Vec::<PathBuf>::new());
 }
@@ -123,7 +141,7 @@ fn a_relaunched_tui_that_cannot_start_keeps_the_drafts_and_says_how_to_get_them_
 
     install.replace(&format!(
         "export MISO_TEST_BUILD=0.3.0\n\
-         [ \"$1\" = --relaunched ] && echo 'not toml [' > '{}'\n\
+         [ \"$1\" = --relaunched ] && [ \"$3\" != --version ] && echo 'not toml [' > '{}'\n\
          exec \"$MISO\" \"$@\"",
         config.display()
     ));
@@ -164,7 +182,7 @@ fn two_installs_of_different_builds_do_not_loop() {
     let other = format!(
         "if [ \"$1\" = daemon ]; then MISO_TEST_BUILD=0.4.0 exec \"$MISO\" \"$@\"; fi\n\
          export MISO_TEST_BUILD=0.3.0\n\
-         if [ \"$1\" = --relaunched ]; then\n\
+         if [ \"$1\" = --relaunched ] && [ \"$3\" != --version ]; then\n\
            echo once >> '{}'\n\
            cp \"$MISO\" \"$0.bin\" && mv -f \"$0.bin\" \"$0\"\n\
            exec \"$0\" \"$@\"\n\
@@ -177,7 +195,9 @@ fn two_installs_of_different_builds_do_not_loop() {
 
     install.replace(&other);
     install.restart();
-    tui.wait_for("Updated");
+    // Relaunched onto the other install, it says the two differ instead of that it updated.
+    tui.wait_for("\x1b[?1049l");
+    tui.wait_for_all(&["another", "0.4.0"]);
 
     install.replace(&other);
     install.restart();
@@ -197,7 +217,7 @@ fn a_relaunched_tui_with_no_terminal_keeps_the_handover_and_says_how_to_run_it_a
     let home = Home::new();
     let _stop = StopDaemon(&home);
     let file = home.scratch().join("o'hand over.json");
-    std::fs::write(&file, "{}").expect("write a handover");
+    std::fs::write(&file, r#"{"miso_handover":1,"version":"0.1.0"}"#).expect("write a handover");
 
     let mut command = home.miso_command();
     command.arg("--relaunched").arg(&file).stdin(Stdio::null());
