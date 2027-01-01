@@ -1030,12 +1030,12 @@ starts again only on a message from you or the assistant.
 Type `@` at the start of the text or after whitespace to pick a file (or an agent
 name). It searches every file it scanned and lists the best 50. Words match in any
 order (`@picker tests`), and letters may have gaps. An exact path comes first, then
-matches at the start of a word, then inside a word, then with gaps. Within each,
-your [Picks](#picks) lead, then filename matches, then Git-changed or untracked
-files, then recent ones. Agents are listed above files, and `@./` searches files
-only. The picker respects `.gitignore`, includes hidden files (ranked after others
-unless the query starts with `.` or you have picked them), and does not follow
-symlinks. Paths with spaces insert as `@"a b.rs"`.
+matches at the start of a word, then inside a word, then with gaps. Within each of
+these groups, your [Picks](#picks) lead, then closer matches (filename matches
+first), then Git-changed or untracked files, then recent ones. Hidden files come
+last in their group unless the query starts with `.` or you have picked them.
+Agents are listed above files, and `@./` searches files only. The picker respects
+`.gitignore` and does not follow symlinks. Paths with spaces insert as `@"a b.rs"`.
 
 Up and Down show the highlighted row in your draft. Tab fills in as much as the
 best matches share, then shows each match in turn; Shift+Tab goes back. If only one
@@ -1044,23 +1044,23 @@ agents. Enter or a space accepts the row shown. Typing or Backspace continues wh
 you had typed, and Esc closes the picker and puts that back. Any other change, such
 as a paste or a new line, keeps the row shown and closes the picker.
 
-### Picks
-
-Miso remembers what you accept in the `/` and `@` pickers, and lists what you use
-often and recently first. A Pick is Enter on a row, Tab on the only match, or a
-space that accepts a row or follows a Skill name or `/plan` you typed. In `@`, a
-paste or new line over a shown row counts too. Agents are not remembered, nor are
-`/clear`, `/quit`, `/exit`, `/restart` and `/yolo`.
-
-Picks are kept in `command-picks.json` and `file-picks.json` in the state directory
-(`$XDG_STATE_HOME/miso`, or `~/.local/state/miso`) and shared by every repository.
-Delete a file to forget them.
-
 On submit, each valid `@path` sends that file's contents with your message (up to
 2,000 lines). The text you see is unchanged. Total file content per turn is capped
 at 256 KiB, and absolute paths and `..` are rejected. If any reference fails, the
 whole message is rejected and its text restored. Mentioning a file again re-reads
 it; unchanged content is not sent to the model twice.
+
+### Picks
+
+Miso remembers what you accept in the `/` and `@` pickers, and lists what you use
+often and recently first. A Pick is Enter on a row, Tab that accepts the only
+match, or a space that accepts a row or follows a Skill name or `/plan` you typed.
+In `@`, a paste or new line over a shown row counts too. Agents are not remembered,
+nor are `/clear`, `/quit`, `/exit`, `/restart` and `/yolo`.
+
+Picks are kept in `command-picks.json` and `file-picks.json` in the state directory
+(`$XDG_STATE_HOME/miso`, or `~/.local/state/miso`) and shared by every repository.
+Delete a file to forget them.
 
 ## Checklist
 
