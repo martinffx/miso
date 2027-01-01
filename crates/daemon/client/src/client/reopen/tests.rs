@@ -25,6 +25,10 @@ const WAIT: Duration = Duration::from_secs(10);
 enum Serve {
     CloseBeforeHello,
     CloseAfterHello,
+    /// The user stops the Daemon: it says so to a connection it has not greeted yet.
+    StopBeforeHello,
+    /// As `StopBeforeHello`, to one that waits for its Session.
+    StopAfterHello,
     Silent,
     RefuseOpen(RpcError),
     TooNew,
@@ -55,6 +59,9 @@ fn serve(mut stream: UnixStream, how: Serve) {
         return;
     }
     let Some(hello) = next() else { return };
+    if matches!(how, Serve::StopBeforeHello) {
+        return answer(&mut stream, ServerMessage::DaemonStopped);
+    }
     if matches!(how, Serve::Silent) {
         next();
         return;
@@ -75,6 +82,7 @@ fn serve(mut stream: UnixStream, how: Serve) {
             next();
             return;
         }
+        Serve::StopAfterHello => return answer(&mut stream, ServerMessage::DaemonStopped),
         Serve::Seat => {}
         _ => return,
     }
@@ -188,6 +196,19 @@ fn a_refusal_ends_the_wait_at_once() {
             ),
             "{error:?}"
         );
+        assert_eq!(daemon.connections.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Connecting once more would start the Daemon the user just stopped (`miso stop`).
+#[test]
+fn a_daemon_the_user_stops_as_this_connects_ends_the_wait_at_once() {
+    for stop in [Serve::StopBeforeHello, Serve::StopAfterHello] {
+        let daemon = daemon(vec![stop, Serve::Seat]);
+
+        let error = reopened(daemon.target.clone(), quick(WAIT)).err().unwrap();
+
+        assert!(matches!(error, ConnectError::Stopped), "{error:?}");
         assert_eq!(daemon.connections.load(Ordering::SeqCst), 1);
     }
 }

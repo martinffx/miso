@@ -17,10 +17,10 @@
 //! gives up what was waited for: a prompt sent after it runs in what the thread then has.
 //!
 //! A Daemon the user stopped (`miso stop`) is not connected to again by itself. Its notice ends
-//! everything the thread was running and all it held, and leaves it away until the editor's next
-//! prompt, which wakes it: that prompt is held over a connect like the one after a drop, with the
-//! same restores. A wake that fails ends what was held and leaves the thread as it was, so that a
-//! later prompt tries again.
+//! everything the thread was running and all it held, also when it comes while the thread connects,
+//! and leaves it away until the editor's next prompt, which wakes it: that prompt is held over a
+//! connect like the one after a drop, with the same restores. A wake that fails ends what was held
+//! and leaves the thread as it was, so that a later prompt tries again.
 
 use std::collections::HashMap;
 use std::io;
@@ -32,11 +32,11 @@ use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{PromptResponse, StopReason};
 use tokio::sync::mpsc;
 
-use super::{Input, Owner, STOPPED_HINT, Stop, Stopped, fail_inputs};
+use super::{DAEMON_STOPPED, Input, Owner, STOPPED_HINT, Stop, Stopped, fail_inputs};
 use crate::error::internal;
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
-    Snapshot,
+    Snapshot, goes_on_in,
 };
 use miso_client::{
     Client as Daemon, ConnectError, Inbound, Patience, Receiving, Reopening, RpcError, Seated,
@@ -98,9 +98,9 @@ enum Awaiting {
     Pick(RequestId, Part),
 }
 
-/// What the thread showed before its connection dropped and is still to be restored. Each is kept
-/// until the root shows it again, so that a second drop before then does not take what a reload
-/// gave for what the thread showed.
+/// What the thread showed before a drop or a stop and is still to be restored. Each is kept until
+/// the root shows it again, so that a second drop before then does not take what a reload gave for
+/// what the thread showed.
 #[derive(Default)]
 pub(super) struct Restore {
     pub(super) shown: ShownSettings,
@@ -134,8 +134,8 @@ impl Part {
 }
 
 impl Restore {
-    /// The connection dropped while the thread showed `root`. What is already waiting to be
-    /// restored stands.
+    /// The connection dropped, or the user stopped the Daemon, while the thread showed `root`.
+    /// What is already waiting to be restored stands.
     fn remember(&mut self, root: &Session) {
         self.asked.clear();
         self.shown = std::mem::take(&mut self.shown).or_of(root);
@@ -329,6 +329,11 @@ impl Owner {
     pub(super) fn reopened(&mut self, outcome: Result<Seated, ConnectError>) -> Result<(), Stop> {
         let seated = match outcome {
             Ok(seated) => seated,
+            // The user stopped the Daemon that was connected to.
+            Err(ConnectError::Stopped) => {
+                self.stopped(DAEMON_STOPPED);
+                return Ok(());
+            }
             Err(error) => {
                 tracing::warn!(%error, session = %self.id, "could not connect to the daemon again");
                 let failure = match error {
@@ -375,10 +380,10 @@ impl Owner {
         self.answer()
     }
 
-    /// Asks for the Mode the thread showed before the drop, if the root is not in it. Only over
-    /// what a reload gives: a Mode logged or picked since was set on purpose, and continued work
-    /// keeps the one it was given. One that is left so, or that the Daemon no longer has, is not
-    /// restored, and the held prompts end.
+    /// Asks for the Mode the thread showed before the drop or the stop, if the root is not in it.
+    /// Only over what a reload gives: a Mode logged or picked since was set on purpose, and
+    /// continued work keeps the one it was given. One that is left so, or that the Daemon no longer
+    /// has, is not restored, and the held prompts end.
     fn restore_mode(&mut self, modes: &[ModeCatalogEntry]) -> Result<(), Stop> {
         let Some(shown) = self.restore.shown.mode.as_ref().map(|mode| mode.id.clone()) else {
             return Ok(());
@@ -389,11 +394,7 @@ impl Owner {
             return self.not_restored(Part::Mode, &shown);
         }
         let root = self.follow.replicas().root();
-        // The ordinary restart mid-answer: the loop has not yet said that it goes on in this Mode.
-        if root.live().mode().is_empty()
-            && root.has_work_to_continue()
-            && root.logged_mode() == Some(shown.as_str())
-        {
+        if goes_on_in(root, &shown) {
             return Ok(());
         }
         match self.restore.shown.ask_mode(root) {
@@ -403,9 +404,9 @@ impl Owner {
         Ok(())
     }
 
-    /// Asks for the Model the thread had before the drop, for a Session with no turns, which logs
-    /// none. Only over the configured one, which is what a reload gives. When nothing is asked
-    /// for and the root has another Model than `shown`, the held prompts end.
+    /// Asks for the Model the thread had before the drop or the stop, for a Session with no turns,
+    /// which logs none. Only over the configured one, which is what a reload gives. When nothing is
+    /// asked for and the root has another Model than `shown`, the held prompts end.
     fn restore_model(&mut self, shown: Option<ModelId>) -> Result<(), Stop> {
         let root = self.follow.replicas().root();
         if let Some(action) = self.restore.shown.ask_model(root) {

@@ -107,6 +107,32 @@ async fn a_cancel_during_a_wake_ends_the_prompt_which_is_never_sent() {
     nothing_is_restored(&mut open);
 }
 
+/// The next Daemon puts the prompt the stop cut off back and sends it, which the Cancel is for: the
+/// thread has no prompt of its own open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_a_wake_stops_the_work_the_next_daemon_continues() {
+    let idle = with_a_turn_in(&on_model(&Session::default(), default_model()), "code");
+    let cut_off = queued(&idle, "cut off");
+    let turn = cut_off.turns().last().unwrap().id();
+    let cut_off = changed(&cut_off, |draft| {
+        draft
+            .apply_decider(|s| s.mark_user_turn_ready(turn))
+            .unwrap();
+    });
+    let mut open = thread_of(idle, &["code"]).await;
+    stop(&mut open, cut_off).await;
+    open._daemon.away(true);
+    let prompted = open.editor.prompt(&open.id, "never sent");
+    eventually("the thread to try", || open._daemon.turned_away() > 0).await;
+    open.editor.cancel(&open.id);
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+
+    back(&mut open);
+
+    let (_, stopped) = open.conn.next_cancel();
+    assert_eq!(stopped, turn);
+}
+
 /// The stop cut the work off before the Cancel took effect, and the next Daemon continues it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancel_the_stop_left_unanswered_is_sent_ahead_of_the_prompt_that_wakes() {
@@ -155,5 +181,31 @@ async fn a_drop_before_a_wake_has_restored_the_mode_keeps_the_prompt() {
     let (request, action) = open.conn.next_request();
     assert_eq!(action, set_mode("plan"));
     open.conn.reply(request, accepted());
+    assert_eq!(open.conn.next_prompt().1, "go on");
+}
+
+/// A Daemon the user stops while the thread connects to it says so, and the thread starts no
+/// other, whether a drop or a prompt made it connect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_heard_while_connecting_ends_the_prompt_and_the_next_wakes() {
+    let mut open = thread(&["code"]).await;
+    let session = with_a_turn_in(open.conn.session(), "code");
+    now(&mut open, session.clone(), "code");
+    open._daemon.store(vec![Stored {
+        session,
+        children: Vec::new(),
+    }]);
+    let running = open.editor.prompt(&open.id, "cut off");
+    assert_eq!(open.conn.next_prompt().1, "cut off");
+
+    open._daemon.stops_at_the_next_client();
+    open.conn.hang_up();
+    ends_as_stopped(running).await;
+
+    open._daemon.stops_at_the_next_client();
+    ends_as_stopped(open.editor.prompt(&open.id, "too early")).await;
+
+    assert!(open._daemon.none_seated(), "no Daemon was started again");
+    let _prompted = wake(&mut open, "go on");
     assert_eq!(open.conn.next_prompt().1, "go on");
 }

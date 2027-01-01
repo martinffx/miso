@@ -72,6 +72,8 @@ struct State {
     away: AtomicBool,
     /// How many Clients were dropped so.
     turned_away: AtomicUsize,
+    /// Whether the user stops it as the next Client connects, which hears that and nothing else.
+    stops: AtomicBool,
     /// What an `open` of an empty Session is refused with, if it is.
     refuses_empty: Mutex<Option<RpcError>>,
 }
@@ -108,6 +110,7 @@ impl Daemon {
             live: Mutex::default(),
             away: AtomicBool::new(false),
             turned_away: AtomicUsize::new(0),
+            stops: AtomicBool::new(false),
             refuses_empty: Mutex::default(),
         });
         let stopped = Arc::new(AtomicBool::new(false));
@@ -178,6 +181,11 @@ impl Daemon {
     /// How many Clients were dropped while it was away.
     pub(crate) fn turned_away(&self) -> usize {
         self.state.turned_away.load(Ordering::SeqCst)
+    }
+
+    /// The user stops it as the next Client connects (`miso stop`).
+    pub(crate) fn stops_at_the_next_client(&self) {
+        self.state.stops.store(true, Ordering::SeqCst);
     }
 
     /// It predates the start that reopens an empty Session.
@@ -320,6 +328,10 @@ impl Conn {
                 ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"));
             if !matches!(call, ClientCall::Hello(_)) {
                 held(&state.asked).push(call.clone());
+            }
+            if state.stops.swap(false, Ordering::SeqCst) {
+                conn.send(&ServerMessage::DaemonStopped);
+                return None;
             }
             let answer = match call {
                 ClientCall::Hello(_) => Ok(ServerResult::Hello(HelloResult::ours(test_build_id()))),

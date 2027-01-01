@@ -421,11 +421,15 @@ impl Link {
                     seated.opened.session_id,
                     seated.opened.origin.workspace_root().to_path_buf(),
                 );
+                let modes = seated.opened.catalogs.modes.into_iter();
                 Reconnected::Attached {
                     snapshot: seated.snapshot,
                     daemon: seated.daemon_version,
+                    modes: modes.map(|mode| mode.id).collect(),
                 }
             }
+            // The user stopped the Daemon, which ends nothing: the store waits for them to send.
+            Err(ConnectError::Stopped) => Reconnected::Stopped,
             Err(error) => {
                 let why = error.to_string();
                 if ending {

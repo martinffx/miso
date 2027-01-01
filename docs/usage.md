@@ -401,9 +401,11 @@ it, and it keeps running after you close every terminal, until something stops i
 
 After `miso stop`, open terminals show `daemon stopped` and keep your draft. Sending a
 message starts the daemon again. An editor thread does the same with its next prompt.
-Both keep the Mode, and the model of a Session with no turns. A `miso -p` run that was
-using the daemon ends with exit code 1, and its prompt may still run when the daemon next
-starts.
+Both keep the Mode, and the model of a Session with no turns. If the Session now has
+another Mode or model all the same, for example because another terminal changed it, the
+message is not sent: a terminal keeps your draft and an editor shows an error. Send it
+again to use the new one. A `miso -p` run that was using the daemon ends with exit code 1,
+and its prompt may still run when the daemon next starts.
 An editor with no thread open does not hear of the stop, so listing its Sessions can
 start the daemon.
 
@@ -444,9 +446,9 @@ To stop work for good, cancel it before you stop Miso.
 Nothing runs until something starts the daemon again: an open terminal or editor
 thread does when it reconnects, otherwise the next `miso` you start. A [`miso -p` run](#one-prompt-from-the-shell)
 that was using the daemon also starts it; a new `miso -p` does not. After `miso stop`,
-only what you send next starts it. A
-shell command that was running when Miso crashed may still be running when the work
-continues.
+open terminals and editor threads wait for what you send next, and a `miso -p` run does
+not start it. A shell command that was running when Miso crashed may still be running
+when the work continues.
 
 A Session that continues before any terminal opens it uses the environment of your
 login shell (`$SHELL`), run in the directory the Session was started from. Variables
@@ -545,10 +547,11 @@ one line on stderr, such as `rate limited · retrying in 12s`.
 
 If the daemon stops during a run, as on `/restart`, `miso -p` reconnects for up
 to 60 seconds, starting the daemon if needed, and carries on in the same Session.
-After `miso stop` it does not reconnect: it exits 1. It never sends the prompt again. If the reopened Session does not show the
+It never sends the prompt again. If the reopened Session does not show the
 prompt, or the daemon does not come back or no longer supports this `miso`, the
 run exits 1 and says the prompt may still run. Ctrl-C ends the wait. With no
 daemon running, `miso -p` runs on its own and has nothing to reconnect to.
+After `miso stop` it does not reconnect: it exits 1.
 
 ### Running unattended
 

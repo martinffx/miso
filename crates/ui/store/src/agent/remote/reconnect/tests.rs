@@ -3,10 +3,12 @@ use crate::agent::remote::fake::FakeConnection;
 use crate::agent::{AgentStore, SubmissionSource, agent_gone, mode};
 use crate::test_support::open_params;
 use crate::turn::TurnSummary;
-use miso_client::{ClientMessage, Inbound, ServerMessage};
+use miso_client::{ClientMessage, Inbound, ServerMessage, ServerResult};
 use miso_core::config::{Config, ConfigState, ModelId};
-use miso_core::protocol::Action;
-use miso_core::types::{LiveChange, Session};
+use miso_core::protocol::{Action, Outcome, Reply};
+use miso_core::types::{
+    LiveChange, Session, Turn, UserTurn, UserTurnStatus, apply_certain_decider,
+};
 use semver::Version;
 use std::sync::Arc;
 
@@ -351,4 +353,187 @@ fn a_prompt_the_stop_left_unanswered_is_in_doubt() {
     stop_daemon(&mut store, &wire);
 
     assert!(store.prompt_in_doubt());
+}
+
+/// What the Activity Row shows.
+fn shown(store: &AgentStore) -> String {
+    match crate::agent::stopped(store) {
+        Some(TurnSummary::Error(line) | TurnSummary::Notice(line)) => line,
+        other => panic!("nothing is shown: {other:?}"),
+    }
+}
+
+/// `session` with a turn, which ran in `mode`.
+fn with_a_turn_in(mut session: Session, mode: &str) -> Session {
+    session
+        .turns_mut_for_test()
+        .push(Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            chrono::Utc::now(),
+            &["before"],
+            UserTurnStatus::Done,
+        )));
+    apply_certain_decider(&mut session, |s| s.record_mode(mode));
+    session
+}
+
+/// Another terminal woke the Daemon and left Plan Mode, which this one still shows.
+#[test]
+fn a_message_written_in_a_mode_another_terminal_left_is_not_sent_until_the_new_one_shows() {
+    let before = with_a_turn_in(root(Uuid::new_v4(), "plan"), "plan");
+    let id = before.id();
+    let (mut store, wire) = store(before);
+    stop_daemon(&mut store, &wire);
+    assert_eq!(mode(&store, ""), "plan");
+    let after = with_a_turn_in(root(id, "code"), "code");
+    wire.wakes_with(Ok(snapshot(after)));
+
+    assert!(!send(&mut store));
+
+    assert_eq!(actions(wire.sent()), []);
+    assert!(shown(&store).contains("Mode is no longer 'plan'"));
+    assert!(
+        !store.is_stopped(),
+        "the Daemon that answered stays reached"
+    );
+    store.pin_root();
+    assert_eq!(mode(&store, ""), "code");
+    assert!(send(&mut store));
+    assert!(is_prompt(&actions(wire.sent())[0]));
+    assert_eq!(crate::agent::stopped(&store), None);
+}
+
+#[test]
+fn a_message_written_on_a_model_another_terminal_left_is_not_sent_until_the_new_one_shows() {
+    let before = with_a_turn_in(root(Uuid::new_v4(), "code"), "code");
+    let (mut store, wire) = store(before.clone());
+    stop_daemon(&mut store, &wire);
+    let mut after = before;
+    miso_core::types::apply_model(&mut after, "openai/gpt-5.5".parse().unwrap());
+    wire.wakes_with(Ok(snapshot(after)));
+
+    assert!(!send(&mut store));
+
+    assert_eq!(actions(wire.sent()), []);
+    assert!(shown(&store).contains("Model is no longer"));
+    store.pin_root();
+    assert!(send(&mut store));
+}
+
+#[test]
+fn a_message_written_in_a_mode_the_daemon_no_longer_has_is_kept_once() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "deleted"));
+    stop_daemon(&mut store, &wire);
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+
+    assert!(!send(&mut store));
+
+    assert_eq!(actions(wire.sent()), []);
+    assert!(shown(&store).contains("Mode is no longer 'deleted'"));
+    // The new Mode shows, so the next wake has nothing to say.
+    stop_daemon(&mut store, &wire);
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+    assert!(send(&mut store));
+}
+
+/// The loop that continues cut-off work says its Mode only after it has started.
+#[test]
+fn a_wake_that_continues_work_in_the_mode_shown_sends_the_message() {
+    let before = with_a_turn_in(root(Uuid::new_v4(), "plan"), "plan");
+    let (mut store, wire) = store(before.clone());
+    stop_daemon(&mut store, &wire);
+    let mut after = before.apply_live(&LiveChange::Mode(String::new()));
+    after
+        .turns_mut_for_test()
+        .push(Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            chrono::Utc::now(),
+            &["cut off"],
+            UserTurnStatus::Ready,
+        )));
+    wire.wakes_with(Ok(snapshot(after)));
+
+    assert!(send(&mut store));
+
+    let sent = actions(wire.sent());
+    assert!(is_prompt(&sent[0]), "{sent:?}");
+}
+
+// ---- the user stops the Daemon as the store connects to it
+
+#[test]
+fn a_stop_heard_on_a_reconnect_leaves_the_store_stopped() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "plan"));
+    wire.stops_at_the_next_reconnect();
+
+    drop_connection(&mut store, &wire);
+
+    assert!(store.is_stopped());
+    assert!(!store.is_closed());
+    assert_eq!(shown(&store), crate::agent::DAEMON_STOPPED);
+    assert_eq!(wire.reopened().len(), 1);
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+    assert!(send(&mut store));
+    assert_eq!(actions(wire.sent())[0], Action::SetMode("plan".into()));
+}
+
+#[test]
+fn a_stop_heard_on_a_wake_keeps_the_message_for_the_next() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "code"));
+    stop_daemon(&mut store, &wire);
+    wire.stops_at_the_next_wake();
+
+    assert!(!send(&mut store));
+
+    assert!(store.is_stopped());
+    assert!(shown(&store).contains("the daemon stopped"));
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+    assert!(send(&mut store));
+}
+
+// ---- another Session
+
+/// `/clear` opens a Session in the configured Mode, which was not in the one still to be restored.
+#[test]
+fn a_new_session_is_not_asked_for_what_the_last_one_showed() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "plan"));
+    wire.reconnects_with(Ok(snapshot(root(id, "code"))));
+    drop_connection(&mut store, &wire);
+    assert_eq!(actions(wire.sent()), [Action::SetMode("plan".into())]);
+
+    let new = Uuid::new_v4();
+    store
+        .submit("/clear".into(), SubmissionSource::Picker)
+        .unwrap();
+    let clear = wire.sent().pop().unwrap().id;
+    let outcome = Some(Outcome::NewSession {
+        session_id: Some(new),
+    });
+    let reply = Reply::Accepted {
+        seqs: 1..=1,
+        outcome,
+    };
+    wire.arrive(Inbound::Message(ServerMessage::ok(
+        clear,
+        ServerResult::Reply(reply),
+    )));
+    store.drain_inbound();
+    let attach = wire.sent().pop().unwrap().id;
+    wire.arrive(Inbound::Message(ServerMessage::ok(
+        attach,
+        ServerResult::Snapshot(Box::new(snapshot(root(new, "code")))),
+    )));
+    store.drain_inbound();
+    store.pin_root();
+    assert_eq!(store.root().unwrap().id(), new);
+    let before = wire.sent().len();
+    wire.reconnects_with(Ok(snapshot(root(new, "code"))));
+
+    drop_connection(&mut store, &wire);
+
+    assert_eq!(actions(wire.sent().split_off(before)), []);
 }

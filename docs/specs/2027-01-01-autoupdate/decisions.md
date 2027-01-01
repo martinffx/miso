@@ -143,9 +143,10 @@ Decisions made while the plan was carried out without the user. They override `p
 
 ## Merge of main: a stop while a client is connecting
 
-- **Answer:** A client that is just then connecting does not hear `miso stop` and may start the daemon again. This is left as on main: `miso stop` notices it and says to quit that miso first.
-- **Why:** It lasts a moment, and the message says what to do.
-- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+- **Answer:** A client that is connecting when the user stops the daemon does not start it again. A terminal shows `daemon stopped` and an editor thread waits, both for the next prompt. A `miso -p` run ends with exit code 1. A `miso` that is only starting ends with "the daemon was stopped".
+- **Why:** Only the user starts a stopped daemon. Such a client used to miss the notice, take the closed connection for a restart and start the daemon.
+- **Limit:** A client with no connection at that moment, as between two attempts, does not hear the notice and may still start the daemon. `miso stop` notices that and says to quit that miso first.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160) and review round 4 (R4A-2)
 
 ## Merge of main: one path for starting a daemon
 
@@ -158,3 +159,21 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Answer:** The daemon no longer has a one-second tick, so Self-Update gets its own timer. An update stops the daemon without telling clients, as `/restart` does. `miso stop` wins over an update that waits. `/update` and its prompt do nothing while the daemon is stopped. `miso update` names `miso restart`.
 - **Why:** Main removed the idle exit and added the daemon commands.
 - **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## PR 1 review, round 4: a message written in a Mode or on a Model that changed
+
+- **Answer:** A message that wakes the daemon from a terminal is not sent if the Session then has another Mode or model than the terminal showed. The draft stays, the terminal says which of the two changed, and sending it again uses the new one. This holds for every message, also `/plan <task>`. An editor prompt already ended with an error in this case.
+- **Why:** Two terminals show Plan Mode, the daemon is stopped, and one of them wakes it and switches to Code Mode. A message from the other then ran with write tools. The same happened when the Mode had been deleted, or when cut-off work went on in another Mode.
+- **Limit:** Only the Mode and the model are compared, not Yolo Mode or Auto Approval.
+- **Source:** `feat/autoupdate-clients`, review round 4 (R4T-1)
+
+## PR 1 review, round 4: a Stop while an editor thread wakes
+
+- **Answer:** A Cancel from the editor is also sent when the Session only has work that the daemon is about to continue.
+- **Why:** The daemon shows such work before it starts it. The thread saw nothing running and dropped the Cancel, and the stopped work then ran. A Cancel that finds nothing to stop changes nothing.
+- **Source:** `feat/autoupdate-clients`, review round 4 (R4A-1)
+
+## PR 1 review, round 4: left as it is
+
+- **A wake that restores a Model of another provider** (R4T-2): the daemon may refuse the message because the switch is still in progress. The draft stays and sending it again works. This happens only in a Session with no turns, and waiting for the switch would need a second waiting state in the terminal.
+- **Source:** `feat/autoupdate-clients`, review round 4

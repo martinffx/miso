@@ -6,8 +6,10 @@
 //! showing, and for the Model of a Session with no turns.
 
 use super::{ConnectionState, LastPrompt, Remote};
-use miso_client::{ClientCall, RequestParams, ShownSettings, Snapshot};
+use miso_client::{ClientCall, RequestParams, ShownSettings, Snapshot, goes_on_in};
+use miso_core::config::ModelId;
 use miso_core::protocol::RequestId;
+use miso_core::session_log::stored_model;
 use std::io;
 use uuid::Uuid;
 
@@ -18,9 +20,13 @@ pub enum Reconnected {
     Attached {
         snapshot: Box<Snapshot>,
         daemon: semver::Version,
+        /// The ids of the Modes it has.
+        modes: Vec<String>,
     },
     /// The Daemon refuses this build as too old, and why.
     TooOld(String),
+    /// The Daemon said the user stopped it (`miso stop`).
+    Stopped,
     Failed(io::Error),
 }
 
@@ -41,13 +47,14 @@ impl Remote {
     }
 
     /// Follows the Session a reconnect or a wake opened, on a Daemon built as `daemon`: the
-    /// Snapshot replaces the copy, and what was `shown` is asked for where the reload lost it. The
-    /// requests `failed` were in flight.
+    /// Snapshot replaces the copy, and what was `shown` is asked for where the reload lost it,
+    /// unless it is a Mode that is not among `modes` any more. The requests `failed` were in flight.
     pub(super) fn follow_reopened(
         &mut self,
         snapshot: Snapshot,
         daemon: semver::Version,
-        shown: ShownSettings,
+        modes: &[String],
+        mut shown: ShownSettings,
         failed: Vec<RequestId>,
     ) {
         self.connection = ConnectionState::Connected;
@@ -62,6 +69,7 @@ impl Remote {
         for id in failed {
             self.yolo_refused(id);
         }
+        shown.mode.take_if(|mode| !modes.contains(&mode.id));
         self.restore_settings(shown);
         self.reached = Some(Reached::Daemon(daemon));
     }
@@ -77,6 +85,30 @@ impl Remote {
             let _ = self.write(Uuid::new_v4(), call);
         }
         self.shown = shown;
+    }
+
+    /// Why a message written while `shown` and `model` were showing would not run in them, though
+    /// both are asked for where the reload lost them: another Client changed one on purpose, the
+    /// work that was cut off goes on in its own Mode, or the Daemon no longer has the Mode.
+    pub(super) fn changed_since(
+        &self,
+        shown: &ShownSettings,
+        model: Option<&ModelId>,
+    ) -> Option<String> {
+        let root = self.session();
+        let mode = shown.mode.as_ref().map(|mode| mode.id.as_str());
+        let mode = mode.filter(|mode| self.shown.mode.is_none() && !goes_on_in(root, mode));
+        let model = model.filter(|model| {
+            self.shown.model.is_none() && stored_model(root).is_some_and(|given| given != *model)
+        });
+        let (what, was) = match (mode, model) {
+            (Some(mode), _) => ("Mode", mode.to_owned()),
+            (None, Some(model)) => ("Model", model.to_string()),
+            (None, None) => return None,
+        };
+        Some(format!(
+            "the {what} is no longer '{was}': the message was not sent"
+        ))
     }
 
     pub(in crate::agent) fn shown_settings(&self) -> ShownSettings {

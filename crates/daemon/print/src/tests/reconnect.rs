@@ -276,3 +276,30 @@ fn a_stop_of_the_daemon_after_ctrl_c_ends_the_run_as_interrupted() {
     assert_eq!(result.ended, Ended::Interrupted, "{}", result.stderr);
     assert!(result.stderr.contains(MAY_STILL_RUN), "{}", result.stderr);
 }
+
+#[test]
+fn a_stop_of_the_daemon_after_the_answer_does_not_fail_the_run() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    daemon.conclude("done");
+    daemon.send(&ServerMessage::DaemonStopped);
+
+    finished(daemon, running);
+}
+
+/// The user stops the Daemon that the run has just connected to again.
+#[test]
+fn a_daemon_stopped_while_the_run_reconnects_is_not_started_again() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    daemon.drop_connection();
+    daemon.accept_again();
+    daemon.next_open();
+    daemon.send(&ServerMessage::DaemonStopped);
+
+    let resume = daemon.resume_line();
+    let stderr = failed(running);
+    assert!(stderr.contains("the daemon was stopped"), "{stderr}");
+    assert!(stderr.ends_with(&resume), "{stderr}");
+    assert!(!daemon.was_connected_to_again());
+}

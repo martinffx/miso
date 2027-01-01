@@ -8,7 +8,8 @@
 //! whose request has not been written yet: its write settles the wake, so nothing of a wake
 //! outlives the submission that made it. A wake that fails stays `Stopped`, free to be tried again.
 //! A wake follows the Session it opened as a reconnect does (`reconnect.rs`), asking for the Mode
-//! and Model that were shown before the submission goes out.
+//! and Model that were shown before the submission goes out. If the Session goes on in another one
+//! all the same, as after another terminal changed it, the submission does not go out.
 
 use super::{
     LastPrompt, OpenParams, OpenStart, Reached, Reconnected, Recovery, Remote, TurnSummary,
@@ -16,6 +17,7 @@ use super::{
 };
 use miso_client::{ClientCall, ShutdownParams};
 use miso_core::protocol::{Reply, RequestId};
+use miso_core::session_log::stored_model;
 use miso_core::types::event::Rejection;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -119,9 +121,13 @@ impl Remote {
         let restarted = self.connection == ConnectionState::Restarting;
         let shown = self.shown_settings();
         match self.daemon.reconnect(&self.open_params()) {
-            Reconnected::Attached { snapshot, daemon } => {
+            Reconnected::Attached {
+                snapshot,
+                daemon,
+                modes,
+            } => {
                 let message = restarted.then(|| format!("Restarted on miso {daemon}"));
-                self.follow_reopened(*snapshot, daemon, shown, failed);
+                self.follow_reopened(*snapshot, daemon, &modes, shown, failed);
                 if let Some(message) = message {
                     self.queue_notice(TurnSummary::Notice(message));
                 }
@@ -129,6 +135,14 @@ impl Remote {
             Reconnected::TooOld(why) => {
                 self.connection = ConnectionState::Refused(why);
                 self.reached = Some(Reached::Refused);
+            }
+            // The user stopped the Daemon that was connected to, whose notice came too early for
+            // `drain`.
+            Reconnected::Stopped => {
+                self.stop();
+                for id in failed {
+                    self.yolo_refused(id);
+                }
             }
             Reconnected::Failed(error) => self.lose(&format!("lost the daemon: {error}")),
         }
@@ -154,8 +168,10 @@ impl Remote {
     /// Wakes a stopped Daemon for a user submission, before the request that needs it goes out.
     /// The New-versus-Resume choice is the one a reconnect makes, the Snapshot replaces the copy
     /// and is published at once, and the store is `Woken` until that request's write settles it.
-    /// Does nothing when a Daemon can be reached already; a wake that fails leaves the store
-    /// `Stopped`, free to be tried again, and returns why.
+    /// Does nothing when a Daemon can be reached already. A wake that fails leaves the store
+    /// `Stopped`, free to be tried again, and returns why. One that finds the Session in another
+    /// Mode or on another Model than was shown says so too, and leaves the store connected: the
+    /// user sends again once they see it.
     pub(crate) fn wake_for_submission(&mut self) -> Result<(), String> {
         if self.connection != ConnectionState::Stopped {
             return Ok(());
@@ -163,18 +179,28 @@ impl Remote {
         let failed = self.settle_in_flight();
         let shown = self.shown_settings();
         let reason = match self.daemon.wake(&self.open_params()) {
-            Reconnected::Attached { snapshot, daemon } => {
-                self.follow_reopened(*snapshot, daemon, shown, failed);
-                // Only now, for what is restored is not the submission, whose own write settles
-                // this. A write that lands makes the store `Connected`, one the connection refuses
-                // leaves the Daemon reached, and one that drops returns it to `Stopped`, so the
-                // message can be sent once more.
-                self.connection = ConnectionState::Woken;
+            Reconnected::Attached {
+                snapshot,
+                daemon,
+                modes,
+            } => {
+                let model = stored_model(self.session()).cloned();
+                self.follow_reopened(*snapshot, daemon, &modes, shown.clone(), failed);
                 // Published at once: the submission is resolved and written before the frame
                 // drains again, so it must see the root the wake opened. The pinned root stays as
                 // the frame pinned it, so no selector reads another Session mid-frame.
                 self.published = self.visible();
-                return Ok(());
+                match self.changed_since(&shown, model.as_ref()) {
+                    Some(changed) => changed,
+                    None => {
+                        // Only now, for what is restored is not the submission, whose own write
+                        // settles this. A write that lands makes the store `Connected`, one the
+                        // connection refuses leaves the Daemon reached, and one that drops returns
+                        // it to `Stopped`, so the message can be sent once more.
+                        self.connection = ConnectionState::Woken;
+                        return Ok(());
+                    }
+                }
             }
             // The Runtime relaunches onto a newer build if there is one. If not, the store is
             // `Stopped` as after any wake that failed.
@@ -182,6 +208,7 @@ impl Remote {
                 self.reached = Some(Reached::Refused);
                 why
             }
+            Reconnected::Stopped => DAEMON_STOPPED_TAKING.to_owned(),
             Reconnected::Failed(error) => format!("could not start the daemon: {error}"),
         };
         self.note_refusal(&reason);

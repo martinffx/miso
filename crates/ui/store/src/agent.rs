@@ -202,8 +202,9 @@ impl AgentStore {
     }
 
     /// Prepares a submission: wakes a stopped Daemon, so the request the submission sends has one
-    /// to go to. Does nothing when the Daemon can be reached already. A failed wake leaves the
-    /// store stopped, free to be tried again, and returns why.
+    /// to go to. Does nothing when the Daemon can be reached already. Returns why the submission
+    /// may not go out: the wake failed, and the store stays stopped, free to be tried again; or
+    /// another terminal changed the Mode or the Model that was showing.
     ///
     /// The Snapshot the wake opened replaces the copy and is published at once, while the pinned
     /// root stays the one the frame pinned: nothing reads a half-applied frame. A destination for
@@ -212,13 +213,15 @@ impl AgentStore {
         if !self.is_stopped() {
             return Ok(());
         }
-        self.remote.wake_for_submission()?;
-        // A Daemon answers again: the prompts the stop hid are its Session's now, and the
-        // refusal that kept the user's last attempt from going out is past. The root stays the
-        // one the frame pinned until it pins again; the wake published the new one.
-        self.state.link = AgentLink::Connected;
-        self.state.stopped = false;
-        Ok(())
+        let ready = self.remote.wake_for_submission();
+        // A Daemon answers again, whether or not the submission may go out: the prompts the stop
+        // hid are its Session's now. The root stays the one the frame pinned until it pins again;
+        // the wake published the new one.
+        if !self.is_stopped() {
+            self.state.link = AgentLink::Connected;
+            self.state.stopped = false;
+        }
+        ready
     }
 
     /// Records why the store refused what the user asked for: the refusal shows where the
@@ -372,13 +375,14 @@ impl AgentStore {
         self.remote.shutdown()
     }
 
-    /// Takes what the last reconnect reached, if one was made since the last call.
+    /// Takes what the last reconnect or wake reached, if one was made since the last call.
     pub fn take_reached(&mut self) -> Option<remote::Reached> {
         self.remote.take_reached()
     }
 
-    /// Ends the store after a Daemon refused this build as too old, as any other failed
-    /// reconnect does. Nothing happens otherwise.
+    /// Ends the store after a reconnect met a Daemon that refuses this build as too old, as any
+    /// other failed reconnect does. Nothing happens otherwise: a store whose wake was refused so
+    /// stays stopped.
     pub fn give_up(&mut self) {
         self.remote.give_up();
     }

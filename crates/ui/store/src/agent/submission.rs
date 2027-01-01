@@ -75,9 +75,9 @@ impl AgentStore {
     /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. It
     /// goes to the Subagent it was written in, unless it is a built-in, which acts on the whole
     /// Session and goes to main. This is the user's own submission, so it wakes a Daemon the user
-    /// stopped (`wake_for_submission`); nothing else does. None when the Agent is gone, or when a
-    /// Subagent the draft was written for is no longer listed: nothing is awaited, and the refusal
-    /// says why.
+    /// stopped (`wake_for_submission`); nothing else does. None when the Agent is gone, or when the
+    /// wake finds that a Subagent the draft was written for is no longer listed, or that the Mode
+    /// or the Model is not the one shown: nothing is awaited, and the refusal says why.
     pub fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
         let written_for = match &source {
             SubmissionSource::Composer { agent, .. } if !is_session_wide(&text) => *agent,

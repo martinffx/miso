@@ -62,6 +62,11 @@ impl FakeConnection {
         self.wire().reconnecting.push_back(too_old());
     }
 
+    /// The user stops the Daemon as the next reconnect connects to it.
+    pub fn stops_at_the_next_reconnect(&self) {
+        self.wire().reconnecting.push_back(Reconnected::Stopped);
+    }
+
     /// The opens each reconnect was asked for, oldest first.
     pub fn reopened(&self) -> Vec<OpenParams> {
         self.wire().reopened.clone()
@@ -85,6 +90,11 @@ impl FakeConnection {
     /// Makes the next wake be refused as too old.
     pub fn refuses_wake_as_too_old(&self) {
         self.wire().waking.push_back(too_old());
+    }
+
+    /// The user stops the Daemon as the next wake connects to it.
+    pub fn stops_at_the_next_wake(&self) {
+        self.wire().waking.push_back(Reconnected::Stopped);
     }
 
     /// The opens each wake was asked for, oldest first.
@@ -170,6 +180,7 @@ fn reached(answer: Result<Snapshot, String>, version: semver::Version) -> Reconn
         Ok(snapshot) => Reconnected::Attached {
             snapshot: Box::new(snapshot),
             daemon: version,
+            modes: ["code", "plan", "review"].map(str::to_owned).into(),
         },
         Err(error) => Reconnected::Failed(io::Error::other(error)),
     }

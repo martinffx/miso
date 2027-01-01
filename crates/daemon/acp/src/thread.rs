@@ -309,7 +309,7 @@ pub(super) struct Owner {
     /// was opened, may have become a repository of its own since.
     workspace_root: PathBuf,
     recovery: Recovery,
-    /// Set from a dropped connection until the thread is back.
+    /// Set from a drop or a stop until the thread is back.
     away: Option<Away>,
     restore: Restore,
     inputs: mpsc::UnboundedReceiver<Input>,

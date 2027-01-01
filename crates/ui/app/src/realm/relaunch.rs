@@ -1,6 +1,6 @@
-//! Moving the open TUI onto another build of Miso (US-5): when a reconnect reaches a Daemon of
-//! another build, or one that refuses this TUI as too old, it hands its drafts to a file, gives
-//! back the terminal and execs the binary at its recorded path, which takes both over.
+//! Moving the open TUI onto another build of Miso (US-5): when a reconnect or a wake reaches a
+//! Daemon of another build, or one that refuses this TUI as too old, it hands its drafts to a file,
+//! gives back the terminal and execs the binary at its recorded path, which takes both over.
 
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -162,7 +162,7 @@ impl Handover {
 enum Pending {
     #[default]
     Idle,
-    /// Waiting until nothing holds the relaunch for what the last reconnect reached.
+    /// Waiting until nothing holds the relaunch for what the last reconnect or wake reached.
     Wanted(Reached),
     /// Asking the binary on disk what it is, off the frame loop.
     Probing(Reached, Receiver<Result<Probed, ProbeError>>),

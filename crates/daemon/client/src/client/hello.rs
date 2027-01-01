@@ -177,9 +177,10 @@ impl Client {
         let Some(mut client) = Self::dial(&target.socket)? else {
             return Ok(Found::None);
         };
-        match client.greet(&target.version, HELLO_PATIENCE)? {
-            Greeting::Answered(daemon) => Ok(Found::Greeted(client, daemon)),
-            Greeting::Closed => Ok(Found::Stopping),
+        match client.greet(&target.version, HELLO_PATIENCE) {
+            Ok(Greeting::Answered(daemon)) => Ok(Found::Greeted(client, daemon)),
+            Ok(Greeting::Closed) | Err(ConnectError::Stopped) => Ok(Found::Stopping),
+            Err(error) => Err(error),
         }
     }
 
@@ -380,6 +381,9 @@ impl Client {
                     id: Some(answered),
                     error,
                 }) if answered == id => return Err(ConnectError::Hello(error.to_string())),
+                Inbound::Message(ServerMessage::DaemonStopped) => {
+                    return Err(ConnectError::Stopped);
+                }
                 Inbound::Disconnected(_) => return Ok(Greeting::Closed),
                 Inbound::Malformed(fault) if fault.id == Some(id) => {
                     return Err(ConnectError::Hello(fault.to_string()));

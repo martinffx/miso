@@ -39,8 +39,9 @@ pub struct Reopening {
 }
 
 /// Connects to `target`, starting a Daemon if none listens, and opens and attaches to the Session
-/// `open` names, trying again for as long as only a lost or unreachable Daemon is in the way.
-/// `done` gets the outcome once, no later than `patience.within` from now.
+/// `open` names, trying again for as long as only a lost or unreachable Daemon is in the way. One
+/// that says the user stopped it ends the wait. `done` gets the outcome once, no later than
+/// `patience.within` from now.
 pub fn reopen(
     target: Arc<Target>,
     open: OpenParams,

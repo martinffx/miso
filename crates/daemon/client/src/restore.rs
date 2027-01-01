@@ -84,6 +84,14 @@ impl ShownSettings {
     }
 }
 
+/// Whether `root` goes on in the Mode `shown` with nothing asked. The loop that continues cut-off
+/// work has not said so yet when it shows the root: it runs in the Mode logged.
+pub fn goes_on_in(root: &Session, shown: &str) -> bool {
+    let given = root.live().mode();
+    given == shown
+        || (given.is_empty() && root.has_work_to_continue() && root.logged_mode() == Some(shown))
+}
+
 /// Whether the Mode a Client showed, `shown`, with `logged` the one the Session had logged then,
 /// is to be asked for again on `root`.
 fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bool {

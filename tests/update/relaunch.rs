@@ -164,7 +164,8 @@ fn a_prompt_that_wakes_a_stopped_daemon_of_another_build_moves_the_tui_onto_it()
     tui.wait_for("\x1b[?1049h");
     // The answer it waits for may be drawn in place of the notice that it updated.
     tui.wait_for_all(&["plan", "echo earlier", "go on"]);
-    assert!(install.miso("status").contains("0.3.0"));
+    // Its own line: `this miso` names the build of the command.
+    assert!(install.miso("status").contains("version    0.3.0"));
     assert_eq!(install.handovers(), Vec::<PathBuf>::new());
 }
 

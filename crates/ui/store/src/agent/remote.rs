@@ -277,16 +277,15 @@ impl Remote {
             return Some(Unanswered::Unreachable);
         }
         self.shown.overridden_by(&action);
-        if let Action::SubmitComposer { submission_id, .. }
+        let is_prompt = if let Action::SubmitComposer { submission_id, .. }
         | Action::SubmitPiped { submission_id, .. }
         | Action::SubmitShell { submission_id, .. } = &action
         {
             self.submissions.insert(*submission_id);
-        }
-        let is_prompt = matches!(
-            action,
-            Action::SubmitComposer { .. } | Action::SubmitPiped { .. } | Action::SubmitShell { .. }
-        );
+            true
+        } else {
+            false
+        };
         if matches!(action, Action::SetYolo(true)) {
             self.yolo_asked = Some(request_id);
         }
@@ -553,6 +552,8 @@ impl Remote {
                     session_id: Some(new),
                 } => {
                     self.root = *new;
+                    // What was still to be restored is the last Session's.
+                    self.shown = ShownSettings::default();
                     self.attach();
                 }
                 Outcome::NewSession { session_id: None }

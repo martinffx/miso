@@ -113,6 +113,9 @@ pub enum ConnectError {
     /// so asking again may work.
     #[error("{0}")]
     Lost(String),
+    /// The Daemon said the user stopped it (`miso stop`), so this asks no other.
+    #[error("the daemon was stopped")]
+    Stopped,
     #[error("hello failed: {0}")]
     Hello(String),
     #[error("could not open the session: {0}")]
@@ -468,7 +471,8 @@ impl Client {
     }
 
     /// Like `call`, but keeps a refusal as the inner error. An unreadable reply fails at once
-    /// with `Open`, and a Daemon that is gone or silent with `Lost`.
+    /// with `Open`, a Daemon that is gone or silent with `Lost`, and one that says the user
+    /// stopped it with `Stopped`.
     fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
         self.send(&ClientMessage { id, call })
@@ -491,6 +495,9 @@ impl Client {
                 })) if answered == id => return Ok(Err(error)),
                 Ok(Inbound::Malformed(fault)) if fault.id == Some(id) => {
                     return Err(ConnectError::Open(fault.to_string()));
+                }
+                Ok(Inbound::Message(ServerMessage::DaemonStopped)) => {
+                    return Err(ConnectError::Stopped);
                 }
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(ConnectError::Lost("lost the daemon".into()));

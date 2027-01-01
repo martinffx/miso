@@ -28,7 +28,7 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 
 **Stopped Daemon**:
-The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, in the Mode that was showing, while every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again.
+The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, in the Mode and on the Model that were showing; if the Session now has others, it stays a draft. Every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again.
 _Avoid_: gone Agent, Agent Link.
 
 **Agent Store**:

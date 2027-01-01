@@ -27,7 +27,7 @@ pub use protocol::{
     SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
 };
 
-pub use restore::ShownSettings;
+pub use restore::{ShownSettings, goes_on_in};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;
