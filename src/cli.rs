@@ -1,4 +1,4 @@
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, CommandFactory, Parser, Subcommand};
 use miso_client::OpenStart;
 use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
 use miso_core::view_state::Verbosity;
@@ -21,12 +21,22 @@ pub struct PrintOptions {
     pub yolo: bool,
 }
 
+/// Which Session `--resume` opens: one named on the command line, or one the user picks from the
+/// stored Sessions of this directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeTarget {
+    /// `miso --resume`, with no Session id: the Session Picker opens before Miso connects.
+    Pick,
+    /// `miso --resume <id>`: that Session, unchanged.
+    Id(Uuid),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Run(LaunchOptions),
     Continue(LaunchOptions),
     Resume {
-        id: Uuid,
+        target: ResumeTarget,
         options: LaunchOptions,
     },
     Print(PrintOptions),
@@ -35,6 +45,10 @@ pub enum Command {
     AuthLogout(ProviderId),
     /// Run the Agent daemon in the foreground.
     Daemon,
+    /// List stored Sessions, newest first, without starting the Daemon.
+    Sessions {
+        all: bool,
+    },
     /// Serve ACP on stdio for an editor.
     Acp,
 }
@@ -56,15 +70,18 @@ struct Cli {
         conflicts_with = "verbosity"
     )]
     print: Option<String>,
+    /// Open the most recent existing Session whose Workspace Root is this directory's.
     #[arg(short = 'c', long = "continue")]
     continue_session: bool,
+    /// Open a stored Session of this directory: SESSION_ID, or the Session Picker's choice when
+    /// no id is given. The picker lists the Sessions newest first.
     #[arg(
         short = 'r',
         long = "resume",
         value_name = "SESSION_ID",
         value_parser = parse_resume_session_id
     )]
-    resume_session: Option<Uuid>,
+    resume_session: Option<Option<Uuid>>,
     /// Turn Yolo Mode on for the Session: shell and MCP calls skip prompts, and
     /// unreadable or outside-workspace shell calls are refused.
     #[arg(long)]
@@ -115,6 +132,12 @@ enum Commands {
     },
     /// Run the Agent daemon in the foreground.
     Daemon,
+    /// List stored Sessions, newest first, without starting the Daemon.
+    Sessions {
+        /// List every Project's Sessions, with the directory each was launched from.
+        #[arg(long)]
+        all: bool,
+    },
     /// Serve ACP on stdio for an editor. Hidden until it is documented.
     #[command(hide = true)]
     Acp,
@@ -156,17 +179,23 @@ where
             None
         },
     };
+    // `--resume`'s optional value becomes `ResumeTarget` here, so no `Option<Option<_>>` travels
+    // past the clap struct.
+    let resume = resume_target(cli.resume_session);
     Ok(match cli.command {
         None if let Some(prompt) = cli.print => Command::Print(PrintOptions {
             prompt,
-            start: match cli.resume_session {
-                Some(id) => OpenStart::Resume { id },
+            start: match resume {
+                Some(ResumeTarget::Id(id)) => OpenStart::Resume { id },
+                // `-p` answers one prompt in the Session named on the command line: it has no
+                // picker to choose one in.
+                Some(ResumeTarget::Pick) => return Err(print_needs_session_id()),
                 None if cli.continue_session => OpenStart::Continue,
                 None => OpenStart::New,
             },
             yolo: cli.yolo,
         }),
-        None if let Some(id) = cli.resume_session => Command::Resume { id, options },
+        None if let Some(target) = resume => Command::Resume { target, options },
         None if cli.continue_session => Command::Continue(options),
         None => Command::Run(options),
         Some(Commands::Auth {
@@ -179,8 +208,26 @@ where
             command: AuthCommands::Logout { provider },
         }) => Command::AuthLogout(provider),
         Some(Commands::Daemon) => Command::Daemon,
+        Some(Commands::Sessions { all }) => Command::Sessions { all },
         Some(Commands::Acp) => Command::Acp,
     })
+}
+
+/// Which Session `--resume` opens, from clap's optional value: `None` when the flag was not
+/// given at all, `Pick` when it was given with no id, and the id when one was given.
+fn resume_target(resume: Option<Option<Uuid>>) -> Option<ResumeTarget> {
+    resume.map(|id| match id {
+        Some(id) => ResumeTarget::Id(id),
+        None => ResumeTarget::Pick,
+    })
+}
+
+/// `miso -r -p PROMPT`: `-p` answers one prompt in the Session named on the command line.
+fn print_needs_session_id() -> clap::Error {
+    Cli::command().error(
+        clap::error::ErrorKind::ArgumentConflict,
+        "-p needs a session id: give `--resume <SESSION_ID>` or leave `--resume` off",
+    )
 }
 
 pub fn run_openrouter_auth_command<P, F>(
@@ -246,6 +293,42 @@ mod tests {
     }
 
     #[test]
+    fn sessions_subcommand_parses_with_or_without_all() {
+        assert_eq!(
+            parse_from(["miso", "sessions"]).unwrap(),
+            Command::Sessions { all: false }
+        );
+        assert_eq!(
+            parse_from(["miso", "sessions", "--all"]).unwrap(),
+            Command::Sessions { all: true }
+        );
+    }
+
+    #[test]
+    fn sessions_rejects_unknown_flags_and_tui_flags() {
+        for args in [
+            &["miso", "sessions", "--nope"][..],
+            &["miso", "sessions", "--yolo"],
+            &["miso", "--yolo", "sessions"],
+            &["miso", "sessions", "--quiet"],
+            &["miso", "-p", "hi", "sessions"],
+        ] {
+            assert!(parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn help_explains_sessions() {
+        let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
+        assert!(help.contains("sessions"), "{help}");
+        let help = parse_from(["miso", "sessions", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(help.contains("--all"), "{help}");
+        assert!(help.contains("newest first"), "{help}");
+    }
+
+    #[test]
     fn acp_subcommand_parses_but_stays_out_of_help() {
         assert_eq!(parse_from(["miso", "acp"]).unwrap(), Command::Acp);
         let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
@@ -306,7 +389,7 @@ mod tests {
         assert_eq!(
             command,
             Command::Resume {
-                id: session_id,
+                target: ResumeTarget::Id(session_id),
                 options: LaunchOptions::default(),
             }
         );
@@ -319,10 +402,120 @@ mod tests {
         assert_eq!(
             command,
             Command::Resume {
-                id: session_id,
+                target: ResumeTarget::Id(session_id),
                 options: LaunchOptions::default(),
             }
         );
+    }
+
+    #[test]
+    fn resume_with_no_id_asks_for_the_session_picker() {
+        for flag in ["-r", "--resume"] {
+            assert_eq!(
+                parse_from(["miso", flag]).unwrap(),
+                Command::Resume {
+                    target: ResumeTarget::Pick,
+                    options: LaunchOptions::default(),
+                },
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_with_no_id_keeps_the_other_launch_options() {
+        for (flag, options) in [
+            (
+                "--yolo",
+                LaunchOptions {
+                    yolo: true,
+                    verbosity: None,
+                },
+            ),
+            (
+                "--quiet",
+                LaunchOptions {
+                    yolo: false,
+                    verbosity: Some(Verbosity::Quiet),
+                },
+            ),
+            (
+                "--verbose",
+                LaunchOptions {
+                    yolo: false,
+                    verbosity: Some(Verbosity::Verbose),
+                },
+            ),
+        ] {
+            for args in [
+                vec!["miso", "-r", flag],
+                vec!["miso", flag, "-r"],
+                vec!["miso", "--resume", flag],
+            ] {
+                assert_eq!(
+                    parse_from(&args).unwrap(),
+                    Command::Resume {
+                        target: ResumeTarget::Pick,
+                        options,
+                    },
+                    "{args:?}"
+                );
+            }
+        }
+        // Both together, in either order.
+        let both = LaunchOptions {
+            yolo: true,
+            verbosity: Some(Verbosity::Quiet),
+        };
+        assert_eq!(
+            parse_from(["miso", "-r", "--yolo", "--quiet"]).unwrap(),
+            Command::Resume {
+                target: ResumeTarget::Pick,
+                options: both,
+            }
+        );
+    }
+
+    #[test]
+    fn print_with_resume_and_no_id_is_rejected() {
+        for args in [
+            &["miso", "-r", "-p", "hi"][..],
+            &["miso", "-p", "hi", "-r"],
+            &["miso", "--resume", "--print", "hi"],
+        ] {
+            let err = parse_from(args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+            assert!(err.to_string().contains("-p needs a session id"), "{err}");
+        }
+    }
+
+    #[test]
+    fn print_with_resume_and_an_id_is_unchanged() {
+        let id = Uuid::new_v4();
+
+        assert_eq!(
+            parse_from(["miso", "-r", &id.to_string(), "-p", "hi"]).unwrap(),
+            Command::Print(PrintOptions {
+                prompt: "hi".into(),
+                start: OpenStart::Resume { id },
+                yolo: false,
+            })
+        );
+    }
+
+    #[test]
+    fn help_explains_both_resume_forms_and_continue() {
+        let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
+
+        assert!(help.contains("--resume"), "{help}");
+        assert!(help.contains("SESSION_ID"), "{help}");
+        assert!(help.contains("picker"), "{help}");
+        assert!(help.contains("--continue"), "{help}");
+        assert!(help.contains("most recent"), "{help}");
     }
 
     #[test]
@@ -347,7 +540,9 @@ mod tests {
         assert_eq!(
             command,
             Command::Resume {
-                id: Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+                target: ResumeTarget::Id(
+                    Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap()
+                ),
                 options: LaunchOptions::default(),
             }
         );
@@ -370,7 +565,10 @@ mod tests {
         );
         assert_eq!(
             parse_from(["miso", "--yolo", "-r", &id.to_string()]).unwrap(),
-            Command::Resume { id, options }
+            Command::Resume {
+                target: ResumeTarget::Id(id),
+                options,
+            }
         );
     }
 
@@ -454,7 +652,13 @@ mod tests {
                 assert_eq!(parse_from(&args).unwrap(), Command::Continue(options));
                 args.pop();
                 args.extend(["--resume", &resume_id]);
-                assert_eq!(parse_from(args).unwrap(), Command::Resume { id, options });
+                assert_eq!(
+                    parse_from(args).unwrap(),
+                    Command::Resume {
+                        target: ResumeTarget::Id(id),
+                        options,
+                    }
+                );
             }
         }
     }
@@ -489,9 +693,20 @@ mod tests {
 
     #[test]
     fn continue_and_resume_flags_conflict() {
-        let err = parse_from(["miso", "-c", "-r", &Uuid::new_v4().to_string()]).unwrap_err();
+        let id = Uuid::new_v4().to_string();
+        for args in [
+            &["miso", "-c", "-r", &id][..],
+            &["miso", "-c", "-r"],
+            &["miso", "-r", "-c"],
+        ] {
+            let err = parse_from(args).unwrap_err();
 
-        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

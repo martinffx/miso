@@ -16,3 +16,4 @@ pub use crash::{CrashReports, flush_log_with};
 pub use herdr_status::clear_if_herdr;
 pub(crate) use run::Runtime;
 pub use terminal::restore_terminal_modes;
+pub(crate) use terminal::{StandaloneTerminal, process_tty};
