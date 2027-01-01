@@ -3,7 +3,7 @@
 use super::*;
 use crate::factory::ActiveProvider;
 use crate::sessions::Attached;
-use miso_client::{AttachParams, Snapshot};
+use miso_client::{AttachParams, ListedState};
 use miso_core::config::{ModelId, OPENROUTER_PROVIDER, ProviderId};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
@@ -38,13 +38,6 @@ impl Client {
             session_id,
         }))
         .await
-    }
-
-    async fn attach_snapshot(&mut self, session_id: Uuid) -> Snapshot {
-        match self.attach(session_id).await {
-            Ok(ServerResult::Snapshot(snapshot)) => *snapshot,
-            other => panic!("expected a snapshot, got {other:?}"),
-        }
     }
 }
 
@@ -96,7 +89,7 @@ async fn a_snapshot_carries_the_roots_live_state_as_live_changes() {
         "{:?}",
         snapshot.live
     );
-    assert!(snapshot.children.is_empty());
+    assert!(snapshot.subagents.is_empty());
     drop(probe);
     client.leave().await;
     f.settle().await;
@@ -126,11 +119,17 @@ async fn reconnecting_after_a_child_finished_still_lists_it() {
     let (mut second, same) = f.open(OpenStart::Resume { id }).await;
     let snapshot = second.attach_snapshot(same).await;
 
-    assert_eq!(snapshot.children.len(), 1);
-    let listed = &snapshot.children[0];
+    assert_eq!(snapshot.subagents.len(), 1);
+    let listed = &snapshot.subagents[0];
     assert_eq!(listed.session_id, child);
-    assert!(listed.seq > 0, "read from its log");
-    assert!(settled(&listed.session), "the log holds the outcome");
+    assert!(
+        matches!(listed.state, ListedState::Ended { .. }),
+        "{:?}",
+        listed.state
+    );
+    let loaded = second.subagent_snapshot(same, child).await;
+    assert!(loaded.seq > 0, "read from its log");
+    assert!(settled(&loaded.session), "the log holds the outcome");
     drop(probe);
     second.leave().await;
     f.settle().await;
@@ -209,14 +208,20 @@ async fn a_running_child_in_a_snapshot_is_followed_to_its_end() {
 
     let (mut follower, _) = f.open(OpenStart::Resume { id }).await;
     let snapshot = follower.attach_snapshot(id).await;
+    // The list names it as running; its Session comes when it is asked for.
+    let listed = snapshot
+        .subagents
+        .iter()
+        .find(|listed| listed.session_id == child)
+        .expect("the running child is listed");
+    assert!(
+        matches!(listed.state, ListedState::Running { .. }),
+        "{:?}",
+        listed.state
+    );
+    let mut listed = follower.subagent_snapshot(id, child).await.session;
     gate.open();
 
-    let mut listed = snapshot
-        .children
-        .into_iter()
-        .find(|listed| listed.session_id == child)
-        .expect("the running child is listed")
-        .session;
     while !settled(&listed) {
         let (from, update) = follower.next_update().await;
         assert!(
@@ -444,8 +449,8 @@ async fn a_client_attached_while_a_continued_subagent_is_starting_follows_it() {
     f.settle().await;
 }
 
-/// A finished child whose Session Log `spoil` makes unreadable does not stop `attach`: the root
-/// is snapshotted and the child is left out.
+/// A finished child whose Session Log `spoil` makes unreadable does not stop `attach`: the root is
+/// snapshotted, the child is listed as ended, its own request fails, and the root stays usable.
 async fn attach_skips_a_finished_child_whose_log_is_unreadable(spoil: impl Fn(&std::path::Path)) {
     let f = Fixture::new(Script::SpawnChild(Gate::opened())).await;
     let (mut first, id) = f.open(OpenStart::New).await;
@@ -472,8 +477,32 @@ async fn attach_skips_a_finished_child_whose_log_is_unreadable(spoil: impl Fn(&s
     let (mut second, same) = f.open(OpenStart::Resume { id }).await;
     let snapshot = second.attach_snapshot(same).await;
 
-    assert!(snapshot.children.is_empty(), "{:?}", snapshot.children);
-    assert_eq!(snapshot.session.id(), id);
+    assert_eq!(snapshot.session.id(), id, "the root opens");
+    let listed = snapshot
+        .subagents
+        .iter()
+        .find(|listed| listed.session_id == child)
+        .expect("the child is listed");
+    assert!(
+        matches!(listed.state, ListedState::Ended { .. }),
+        "{:?}",
+        listed.state
+    );
+    let ask = second.subagent(same, child).await;
+    assert!(
+        matches!(
+            ask,
+            Err(RpcError::Server(
+                ServerError::NotFound { .. } | ServerError::Corrupt { .. }
+            ))
+        ),
+        "{ask:?}"
+    );
+    // The root stays usable: another attach answers, and the root follows its updates.
+    let again = second.attach_snapshot(same).await;
+    assert_eq!(again.session.id(), id);
+    let reply = second.submit(same, "still here").await;
+    assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
     drop(probe);
     second.leave().await;
     f.settle().await;

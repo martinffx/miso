@@ -33,7 +33,7 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         session,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -44,7 +44,11 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
             screen_height: Some(24),
             ..Default::default()
         });
-    opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+    opts.agent = AgentStore::remote(
+        Box::new(wire.clone()),
+        open,
+        miso_client::Attached::of(snapshot),
+    );
     let mut runtime = Runtime::new_test_over(opts).unwrap();
 
     runtime.draw();
@@ -75,7 +79,7 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         session: root,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -86,7 +90,11 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
             screen_height: Some(24),
             ..Default::default()
         });
-    opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+    opts.agent = AgentStore::remote(
+        Box::new(wire.clone()),
+        open,
+        miso_client::Attached::of(snapshot),
+    );
     opts.selection_metadata.workspace_root = PathBuf::from("/work");
     opts.selection_metadata.home = Some(PathBuf::from("/home/me"));
     (Runtime::new_test_over(opts).unwrap(), wire)
@@ -304,7 +312,7 @@ fn clear_to_a_fresh_root(runtime: &mut Runtime<FakeTerminal>, wire: &FakeConnect
             session: fresh.clone(),
             live: Vec::new(),
             context_breakdown: None,
-            children: Vec::new(),
+            subagents: Vec::new(),
             mcp: None,
             project_servers: None,
             sandbox: None,
@@ -381,7 +389,7 @@ fn reconnects_to(wire: &FakeConnection, root: &Session) {
         session: root.clone(),
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,

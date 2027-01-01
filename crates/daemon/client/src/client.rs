@@ -15,6 +15,7 @@
 //! never launched, by `shutdown_daemon` (any version) and `stop_if_too_old` (only one this build
 //! cannot talk to).
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -28,10 +29,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use self::hello::{Standing, Target};
+use crate::follow::load::{Load, Loader};
 use crate::protocol::{
-    ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened, RpcError,
-    ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
-    Snapshot,
+    AttachParams, Attached, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams,
+    Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
+    ShutdownParams, Snapshot, SubagentParams,
 };
 use miso_core::fs_private::runtime_dir;
 use semver::Version;
@@ -176,10 +178,47 @@ impl Drop for Socket {
     }
 }
 
+/// What has arrived from the Daemon: the messages this Client has taken and not yet handed back,
+/// then the channel the reader thread fills.
+pub(crate) struct Inbox {
+    front: VecDeque<Inbound>,
+    channel: Receiver<Inbound>,
+}
+
+impl Inbox {
+    /// The next message, waiting at most `left` for one to arrive.
+    fn recv_timeout(&mut self, left: Duration) -> Result<Inbound, RecvTimeoutError> {
+        if let Some(inbound) = self.front.pop_front() {
+            return Ok(inbound);
+        }
+        self.channel.recv_timeout(left)
+    }
+
+    /// The next message, blocking until one arrives or the connection ends.
+    fn recv(&mut self) -> Option<Inbound> {
+        if let Some(inbound) = self.front.pop_front() {
+            return Some(inbound);
+        }
+        self.channel.recv().ok()
+    }
+
+    /// Puts `messages` back, ahead of anything else: what a load read while it ran.
+    fn put_back(&mut self, messages: impl IntoIterator<Item = Inbound>) {
+        let mut back: VecDeque<Inbound> = messages.into_iter().collect();
+        back.append(&mut self.front);
+        self.front = back;
+    }
+
+    /// What has arrived and not been read, without waiting, the put-back messages first.
+    fn drain(&mut self) -> impl Iterator<Item = Inbound> + '_ {
+        self.front.drain(..).chain(self.channel.try_iter())
+    }
+}
+
 /// A connection to the Daemon.
 pub struct Client {
     writer: Socket,
-    inbox: Receiver<Inbound>,
+    pub(crate) inbox: Inbox,
 }
 
 /// Whether a failed connect means no Daemon is listening, as against a real error.
@@ -257,7 +296,10 @@ impl Client {
             .spawn(move || read_messages(reader, &inbox_tx))?;
         Ok(Self {
             writer: Socket { stream, max_line },
-            inbox,
+            inbox: Inbox {
+                front: VecDeque::new(),
+                channel: inbox,
+            },
         })
     }
 
@@ -276,8 +318,8 @@ impl Client {
     }
 
     /// What has arrived since the last call, without waiting: the Runtime's per-frame drain.
-    pub fn drain(&self) -> impl Iterator<Item = Inbound> + '_ {
-        self.inbox.try_iter()
+    pub fn drain(&mut self) -> impl Iterator<Item = Inbound> + '_ {
+        self.inbox.drain()
     }
 }
 
@@ -310,6 +352,8 @@ pub struct Seated {
     pub opened: Opened,
     /// The Session as the Daemon holds it now: what the Client folds updates onto.
     pub snapshot: Box<Snapshot>,
+    /// Each Subagent the Snapshot lists that attached and loaded.
+    pub subagents: Vec<crate::protocol::ChildSnapshot>,
 }
 
 impl Client {
@@ -418,6 +462,47 @@ impl Client {
             }
         }
     }
+
+    /// Attaches to `params.session_id` and loads every Subagent the Snapshot lists, one `subagent`
+    /// call each. Messages that arrive while the load runs are held and put back at the front of
+    /// the inbox, so the caller reads them in order once the load is done. A `subagent` call that
+    /// is refused is logged and skipped: the Subagent stays listed and has no Session. Each reply
+    /// is waited for up to `CALL_PATIENCE`.
+    pub fn attach(&mut self, params: AttachParams) -> Result<Attached, ConnectError> {
+        let session_id = params.session_id;
+        let ServerResult::Snapshot(snapshot) = self.call(ClientCall::Attach(params))? else {
+            return Err(ConnectError::Open(
+                "the daemon answered attach with something else".into(),
+            ));
+        };
+        let mut loader = Loader::new(&snapshot);
+        while let Some((id, subagent_id)) = loader.next_request() {
+            let call = ClientCall::Subagent(SubagentParams {
+                session_id,
+                subagent_id,
+            });
+            self.send(&ClientMessage { id, call })
+                .map_err(|error| ConnectError::Open(error.to_string()))?;
+        }
+        while !loader.finished() {
+            let left = CALL_PATIENCE;
+            match self.inbox.recv_timeout(left) {
+                Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(ConnectError::Open("lost the daemon".into()));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(ConnectError::Open("the daemon did not answer".into()));
+                }
+                Ok(inbound) => loader.receive(inbound),
+            }
+        }
+        let loaded: Load = loader.into_parts();
+        self.inbox.put_back(loaded.held);
+        Ok(Attached {
+            snapshot,
+            subagents: loaded.subagents,
+        })
+    }
 }
 
 /// The sending half of a split `Client`. Clones share one connection and write whole lines: the
@@ -435,14 +520,14 @@ impl Sending {
 }
 
 /// The receiving half of a split `Client`: one thread blocks on it while others send.
-pub struct Receiving(Receiver<Inbound>);
+pub struct Receiving(Inbox);
 
 impl Receiving {
     /// Waits for the next message. Messages that arrived before the connection ended come first, in
     /// order, then `Disconnected` once, then `None` for good. The connection ends when the Daemon
     /// closes it or the last `Sending` clone drops, which wakes a waiting caller.
     pub fn recv(&mut self) -> Option<Inbound> {
-        self.0.recv().ok()
+        self.0.recv()
     }
 }
 

@@ -17,7 +17,8 @@ use super::options::Read;
 use super::{Input, Owner, Stop};
 use crate::threads::off_thread;
 use miso_client::{
-    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
+    AttachParams, Attaching, ClientCall, ClientMessage, Inbound, Load, OpenParams, OpenStart,
+    Seated, ServerResult, Snapshot, SubagentParams,
 };
 use miso_client::{Client as Daemon, Receiving};
 use miso_client::{Gap, RootLoop, Target};
@@ -61,6 +62,13 @@ pub(super) enum Recovery {
     Attaching(RequestId, RootLoop),
 }
 
+/// A re-attach's Snapshot, awaiting the Sessions of the Subagents it listed.
+pub(super) struct Loading {
+    pub(super) snapshot: Snapshot,
+    pub(super) load: Attaching,
+    pub(super) root_loop: RootLoop,
+}
+
 impl Owner {
     /// The root's feed cannot be followed: ask for a Snapshot.
     pub(super) fn gap(&mut self, gap: Gap) -> Result<(), Stop> {
@@ -95,12 +103,66 @@ impl Owner {
                 Ok(())
             }
             (Recovery::Attaching(_, root_loop), ServerResult::Snapshot(snapshot)) => {
-                self.resnapshot(*snapshot, root_loop)
+                // The Snapshot names the Subagents; each Session is asked for in its own message.
+                let (load, asks) = Attaching::start(&snapshot);
+                for (ask, subagent_id) in asks {
+                    let call = ClientCall::Subagent(SubagentParams {
+                        session_id: snapshot.session.id(),
+                        subagent_id,
+                    });
+                    self.send_call(ask, call);
+                }
+                let mut loading = Loading {
+                    snapshot: *snapshot,
+                    load,
+                    root_loop,
+                };
+                // A Snapshot that lists no Subagent needs no load: the reply is the answer.
+                match loading.load.take_if_finished() {
+                    Some(loaded) => {
+                        let _ = self.loaded(loading, loaded)?;
+                        Ok(())
+                    }
+                    None => {
+                        self.loading = Some(loading);
+                        Ok(())
+                    }
+                }
             }
             (_, other) => {
                 Err(Failure::Reopen(format!("it answered with {other:?} instead")).into())
             }
         }
+    }
+
+    /// The Daemon answered a re-attach and every `subagent` it listed: the Snapshot replaces the
+    /// Sessions, each loaded Subagent joins, and the messages held meanwhile are handed back to
+    /// be read again in order. The editor is told what it lacks once every Session is in, so a
+    /// Subagent's prompt is asked on the Subagent's own thread.
+    pub(super) fn loaded(&mut self, loading: Loading, loaded: Load) -> Result<Vec<Inbound>, Stop> {
+        let Loading {
+            snapshot,
+            root_loop,
+            ..
+        } = loading;
+        let Load { subagents, held } = loaded;
+        self.follow.resnapshot_of(snapshot, root_loop);
+        for child in subagents {
+            self.follow.load(child);
+        }
+        self.recovery = Recovery::Following;
+        self.settle_updates()?;
+        Ok(held)
+    }
+
+    /// Sends the editor what the Sessions it now follows hold for it: the updates, the
+    /// acknowledgements, the prompts and the provider read.
+    fn settle_updates(&mut self) -> Result<(), Stop> {
+        self.send_updates()?;
+        self.acknowledge();
+        self.sync_requests();
+        self.read_providers();
+        Ok(())
     }
 
     fn attach(&mut self, root_loop: RootLoop) {
@@ -170,7 +232,16 @@ impl Owner {
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
         // The Daemon may have only dropped the connection, and then the same loop runs on. That
         // cannot be told here, so `LoadedAgain` ends nothing while a reply is open or being sent.
-        self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
+        let Seated {
+            snapshot,
+            subagents,
+            ..
+        } = seated;
+        self.resnapshot(*snapshot, RootLoop::LoadedAgain)?;
+        for child in subagents {
+            self.follow.load(child);
+        }
+        self.send_updates()?;
         self.follow.prompts().unreached(&lost);
         Ok(())
     }
@@ -179,11 +250,7 @@ impl Owner {
     fn resnapshot(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> Result<(), Stop> {
         self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
-        self.send_updates()?;
-        self.acknowledge();
-        self.sync_requests();
-        self.read_providers();
-        Ok(())
+        self.settle_updates()
     }
 }
 

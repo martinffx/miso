@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
-use miso_client::{ChildSnapshot, Replicas, Snapshot};
+use miso_client::{ChildSnapshot, ListedSubagent, Replicas, Snapshot};
 use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::tool::{ApprovalRequest, ApprovalSubject, ToolError, ToolOutput, ToolResult};
 use miso_core::types::{
@@ -71,29 +71,43 @@ fn child_of(root: &Session, turns: Vec<Turn>) -> Session {
 }
 
 fn replicas(root: &Session, children: &[&Session]) -> Replicas {
-    Replicas::new(snapshot(root, children))
+    let (snapshot, loaded) = snapshot(root, children);
+    let mut replicas = Replicas::new(snapshot);
+    for child in loaded {
+        replicas.load(child);
+    }
+    replicas
 }
 
-fn snapshot(root: &Session, children: &[&Session]) -> Snapshot {
-    let children = children.iter().map(|child| ChildSnapshot {
-        session_id: child.id(),
-        seq: 1,
-        session: (*child).clone(),
-        live: Vec::new(),
-        provider_pause: None,
-        context_breakdown: None,
-    });
-    Snapshot {
+/// An attach Snapshot of `root` and the Subagent Sessions it lists.
+fn snapshot(root: &Session, children: &[&Session]) -> (Snapshot, Vec<ChildSnapshot>) {
+    let listed = children
+        .iter()
+        .map(|child| ListedSubagent::of(child).expect("a Subagent"))
+        .collect();
+    let loaded = children
+        .iter()
+        .map(|child| ChildSnapshot {
+            session_id: child.id(),
+            seq: 1,
+            session: (*child).clone(),
+            live: Vec::new(),
+            provider_pause: None,
+            context_breakdown: None,
+        })
+        .collect();
+    let snapshot = Snapshot {
         seq: 1,
         session: root.clone(),
         live: Vec::new(),
         context_breakdown: None,
-        children: children.collect(),
+        subagents: listed,
         mcp: None,
         project_servers: None,
         sandbox: None,
         provider_pause: None,
-    }
+    };
+    (snapshot, loaded)
 }
 
 /// A wait that ends `seconds` from now, or ended that long ago.
@@ -109,10 +123,14 @@ fn waiting(
     root_pause: Option<ProviderPause>,
     child_pause: Option<ProviderPause>,
 ) -> Replicas {
-    let mut snapshot = snapshot(root, &[child]);
+    let (mut snapshot, mut loaded) = snapshot(root, &[child]);
     snapshot.provider_pause = root_pause;
-    snapshot.children[0].provider_pause = child_pause;
-    Replicas::new(snapshot)
+    loaded[0].provider_pause = child_pause;
+    let mut replicas = Replicas::new(snapshot);
+    for child in loaded {
+        replicas.load(child);
+    }
+    replicas
 }
 
 /// The lines without their countdown, which reads the real clock.

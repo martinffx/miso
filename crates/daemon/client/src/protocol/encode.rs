@@ -2,7 +2,7 @@
 //! `Update`s and back, the live state as the Live Changes that rebuild it, and a Snapshot built
 //! from a Session. Pure, so the Server and anything that stands in for it share them.
 
-use super::message::{ChildSnapshot, Snapshot, Update};
+use super::message::{ChildSnapshot, ListedSubagent, Snapshot, Update};
 use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::event::LiveDelta;
@@ -45,8 +45,8 @@ impl TryFrom<Update> for SessionUpdate {
 }
 
 impl Snapshot {
-    /// `session` as of `seq` with its live state as Live Changes, and the `children` it lists.
-    pub fn of(seq: Seq, session: Session, children: Vec<ChildSnapshot>) -> Self {
+    /// `session` as of `seq` with its live state as Live Changes, and the `subagents` it lists.
+    pub fn of(seq: Seq, session: Session, subagents: Vec<ListedSubagent>) -> Self {
         Self {
             seq,
             live: live_changes(session.live(), true),
@@ -56,7 +56,7 @@ impl Snapshot {
             sandbox: None,
             provider_pause: session.live().provider_pause(),
             session,
-            children,
+            subagents,
         }
     }
 }
@@ -207,10 +207,13 @@ mod tests {
         };
         let root = Session::default();
         let running = child_with_outcome(&root, "running", None);
-        let listed = ChildSnapshot::of(running.id(), 3, running.clone(), running.live());
-        let old = serde_json::to_value(Snapshot::of(7, root.clone(), vec![listed])).unwrap();
+        let old = serde_json::to_value(Snapshot::of(
+            7,
+            root.clone(),
+            vec![ListedSubagent::of(&running).expect("a Subagent")],
+        ))
+        .unwrap();
         assert!(old.get("context_breakdown").is_none());
-        assert!(old["children"][0].get("context_breakdown").is_none());
         let mut early = Replicas::new(serde_json::from_value(old).unwrap());
         let update = |after_seq, used| Update::Live {
             after_seq,
@@ -219,7 +222,7 @@ mod tests {
         early.apply(root.id(), update(7, 42)).unwrap();
         early.apply(running.id(), update(3, 23)).unwrap();
         let root = early.root();
-        let running = early.subagents().next().unwrap().session;
+        let running = child_with_outcome(root, "running", None).apply_live(&report(23));
         let settled = child_with_outcome(
             root,
             "finished",
@@ -233,16 +236,20 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&settled).unwrap()).unwrap();
         let replayed = Session::try_from(stored).unwrap();
         assert!(replayed.live().context_breakdown().is_none());
-        let children = vec![
+        let listed = vec![
+            ListedSubagent::of(&running).expect("a Subagent"),
+            ListedSubagent::of(&settled).expect("a Subagent"),
+        ];
+        let loaded = vec![
             ChildSnapshot::of(running.id(), 3, running.clone(), running.live()),
             ChildSnapshot::of(settled.id(), 5, replayed, settled.live()),
         ];
-        let wire = serde_json::to_value(Snapshot::of(7, root.clone(), children)).unwrap();
+        let wire = serde_json::to_value(Snapshot::of(7, root.clone(), listed)).unwrap();
         assert_eq!(wire["live"], serde_json::json!([]));
-        for child in wire["children"].as_array().unwrap() {
-            assert_eq!(child["live"], serde_json::json!([]));
+        let mut late = Replicas::new(serde_json::from_value(wire).unwrap());
+        for child in loaded {
+            late.load(child);
         }
-        let late = Replicas::new(serde_json::from_value(wire).unwrap());
         assert_eq!(
             late.root().live().context_breakdown(),
             root.live().context_breakdown()
@@ -321,29 +328,74 @@ mod tests {
         let (pause, session) = paused();
         let child = ChildSnapshot::of(Uuid::new_v4(), 2, Session::default(), session.live());
 
-        let snapshot = Snapshot::of(5, session, vec![child]);
+        let snapshot = Snapshot::of(5, session, Vec::new());
 
         assert!(
-            snapshot.live.is_empty() && snapshot.children[0].live.is_empty(),
+            snapshot.live.is_empty() && child.live.is_empty(),
             "a peer that reads `live` meets no new variant"
         );
         let wire = serde_json::to_string(&snapshot).unwrap();
         let received: Snapshot = serde_json::from_str(&wire).unwrap();
         assert_eq!(received.provider_pause, Some(pause));
-        assert_eq!(received.children[0].provider_pause, Some(pause));
+        let child: ChildSnapshot =
+            serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
+        assert_eq!(child.provider_pause, Some(pause));
     }
 
     #[test]
     fn a_snapshot_with_no_wait_leaves_the_field_out_and_one_without_it_decodes() {
         let child = ChildSnapshot::of(Uuid::new_v4(), 2, Session::default(), &Default::default());
 
-        let wire = serde_json::to_value(Snapshot::of(5, Session::default(), vec![child])).unwrap();
+        let wire = serde_json::to_value(Snapshot::of(5, Session::default(), Vec::new())).unwrap();
 
         assert!(wire.get("provider_pause").is_none());
-        assert!(wire["children"][0].get("provider_pause").is_none());
+        let child = serde_json::to_value(&child).unwrap();
+        assert!(child.get("provider_pause").is_none());
         let decoded: Snapshot = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded.provider_pause, None);
-        assert_eq!(decoded.children[0].provider_pause, None);
+        let decoded: ChildSnapshot = serde_json::from_value(child).unwrap();
+        assert_eq!(decoded.provider_pause, None);
+    }
+
+    #[test]
+    fn a_snapshot_lists_its_subagents_without_their_sessions() {
+        use miso_core::types::{RunOutcome, SessionUsage};
+
+        let root = Session::default();
+        use crate::protocol::ListedState;
+        let listed = ListedSubagent {
+            session_id: Uuid::new_v4(),
+            definition: "general".into(),
+            label: "Inspection".into(),
+            color: None,
+            assignment_number: 2,
+            state: ListedState::Running {
+                usage: SessionUsage::default(),
+            },
+        };
+
+        let wire = serde_json::to_value(Snapshot::of(5, root, vec![listed])).unwrap();
+
+        assert!(wire.get("children").is_none(), "{wire}");
+        let subagents = wire["subagents"].as_array().unwrap();
+        assert_eq!(subagents.len(), 1);
+        assert!(subagents[0].get("session").is_none(), "{wire}");
+        assert_eq!(subagents[0]["assignment_number"], 2);
+        assert!(subagents[0]["state"]["Running"].is_object(), "{wire}");
+        let ended = ListedSubagent {
+            session_id: Uuid::new_v4(),
+            definition: "general".into(),
+            label: "Inspection".into(),
+            color: None,
+            assignment_number: 0,
+            state: ListedState::Ended {
+                outcome: RunOutcome::Completed {
+                    response: "done".into(),
+                },
+            },
+        };
+        let wire = serde_json::to_value(Snapshot::of(5, Session::default(), vec![ended])).unwrap();
+        assert!(wire["subagents"][0]["state"]["Ended"].is_object(), "{wire}");
     }
 
     #[test]

@@ -14,15 +14,16 @@ pub use client::{
     Sending, shutdown_daemon,
 };
 pub use follow::{
-    Answer, Follow, Gap, PromptCalls, REASON_GRACE, Replicas, RootLoop, Subagent, UserKey, Waiting,
-    Work, busy_session, running,
+    Answer, Attaching, Follow, Gap, Load, Loader, PromptCalls, REASON_GRACE, Replicas, RootLoop,
+    Subagent, UserKey, Waiting, Work, busy_session, running,
 };
 pub use protocol::{
-    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
-    GitParams, HelloParams, HelloResult, Incoming, MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams,
-    OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError, SandboxBackend,
-    SandboxStatus, SendError, ServerError, ServerMessage, ServerResult, SessionEntry,
-    SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
+    AttachParams, Attached, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
+    GitParams, HelloParams, HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES,
+    MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError,
+    SandboxBackend, SandboxStatus, SendError, ServerError, ServerMessage, ServerResult,
+    SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Unfollowable, Update,
+    Writer, progress,
 };
 
 #[cfg(any(test, feature = "test-support"))]

@@ -17,7 +17,9 @@ use miso_core::session_log::{LogLine, Seq};
 use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::skills::SkillCatalog;
 use miso_core::types::event::LiveDelta;
-use miso_core::types::{ContextBreakdown, LiveChange, McpState};
+use miso_core::types::{
+    AgentColor, ContextBreakdown, LiveChange, McpState, ResultAttribution, RunOutcome, SessionUsage,
+};
 use miso_core::types::{RawSession, Session};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -116,6 +118,14 @@ pub struct ReloadParams {
     pub session_id: Uuid,
 }
 
+/// Asks for one Subagent of the attached root, in a message of its own. `session_id` names the
+/// root; `subagent_id` the Subagent the root listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentParams {
+    pub session_id: Uuid,
+    pub subagent_id: Uuid,
+}
+
 /// The method and its params; the serde names are the JSON-RPC method names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "lowercase")]
@@ -123,6 +133,7 @@ pub enum ClientCall {
     Hello(HelloParams),
     Open(OpenParams),
     Attach(AttachParams),
+    Subagent(SubagentParams),
     Request(RequestParams),
     Files(FilesParams),
     Git(GitParams),
@@ -132,8 +143,9 @@ pub enum ClientCall {
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 9] = [
-        "hello", "open", "attach", "request", "files", "git", "shutdown", "sessions", "reload",
+    const METHODS: [&'static str; 10] = [
+        "hello", "open", "attach", "subagent", "request", "files", "git", "shutdown", "sessions",
+        "reload",
     ];
 }
 
@@ -308,7 +320,9 @@ pub struct Snapshot {
     pub session: Session,
     /// Applied to the Session in order with `Session::apply_live`.
     pub live: Vec<LiveChange>,
-    pub children: Vec<ChildSnapshot>,
+    /// The root's Subagents, without their Sessions: each is asked for with `subagent`.
+    #[serde(default)]
+    pub subagents: Vec<ListedSubagent>,
     /// Kept out of `live` so older Clients can still read the Snapshot, as with `mcp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_breakdown: Option<std::sync::Arc<ContextBreakdown>>,
@@ -333,6 +347,69 @@ pub struct Snapshot {
     /// no call waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_pause: Option<ProviderPause>,
+}
+
+/// A Subagent as the root's Snapshot lists it, without its Session: its name, and whether it is
+/// running or how its latest Assignment ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSubagent {
+    pub session_id: Uuid,
+    pub definition: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<AgentColor>,
+    /// The Assignment the Subagent is on, from 0. A `ChildEnded` older than it is not this one's.
+    #[serde(default)]
+    pub assignment_number: u32,
+    pub state: ListedState,
+}
+
+/// What a listed Subagent is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ListedState {
+    /// Its Assignment is open: it is running, and its usage is what that Assignment has spent.
+    Running { usage: SessionUsage },
+    /// Its latest Assignment ended, with how it did.
+    Ended { outcome: RunOutcome },
+}
+
+impl ListedSubagent {
+    /// `session` as the root lists it, or `None` when it is not a Subagent. A running one's usage
+    /// is what its open Assignment has spent: what the Delegating Session has not absorbed yet.
+    pub fn of(session: &Session) -> Option<Self> {
+        let delegation = session.delegation()?;
+        let state = match delegation.outcome() {
+            Some(outcome) => ListedState::Ended {
+                outcome: outcome.clone(),
+            },
+            None => ListedState::Running {
+                usage: session.open_assignment_usage().unwrap_or_default(),
+            },
+        };
+        Some(Self {
+            session_id: session.id(),
+            definition: delegation.definition.clone(),
+            label: delegation.label.clone(),
+            color: delegation.color,
+            assignment_number: delegation.assignment_number(),
+            state,
+        })
+    }
+
+    /// A Subagent the root holds only as the latest `Delegated Result` of one Assignment: it has
+    /// finished, so it is listed as ended.
+    pub fn from_result(result: &ResultAttribution) -> Self {
+        Self {
+            session_id: result.child_session_id,
+            definition: result.definition.clone(),
+            label: result.label.clone(),
+            color: result.color,
+            assignment_number: result.assignment_number,
+            state: ListedState::Ended {
+                outcome: result.outcome.clone(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,6 +471,30 @@ fn parse_session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Se
     Session::try_from(raw).map_err(serde::de::Error::custom)
 }
 
+/// What an attach answered: the root as the Daemon holds it now, and each Subagent the Snapshot
+/// listed that answered, in the order it listed them.
+#[derive(Debug, Clone)]
+pub struct Attached {
+    pub snapshot: Box<Snapshot>,
+    pub subagents: Vec<ChildSnapshot>,
+}
+
+impl Attached {
+    /// An attach that answered `snapshot` alone: no Subagent it lists was loaded.
+    pub fn of(snapshot: Snapshot) -> Self {
+        Self {
+            snapshot: Box::new(snapshot),
+            subagents: Vec::new(),
+        }
+    }
+}
+
+impl From<Snapshot> for Attached {
+    fn from(snapshot: Snapshot) -> Self {
+        Self::of(snapshot)
+    }
+}
+
 /// What a request answers with. Self-describing, so a response parses without knowing which
 /// request it answers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -401,6 +502,8 @@ pub enum ServerResult {
     Hello(HelloResult),
     Opened(Opened),
     Snapshot(Box<Snapshot>),
+    /// The answer to `subagent`: one Subagent of the attached root, in a message of its own.
+    Subagent(Box<ChildSnapshot>),
     Reply(Reply),
     /// The files of the open root's Workspace Root, unranked: the Client ranks them.
     Files(Vec<FileReference>),

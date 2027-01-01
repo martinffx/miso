@@ -379,10 +379,15 @@ fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
             "Inspector".into(),
         ),
     );
-    let snapshot = |root: &Session, child: &Session| {
-        let listed = ChildSnapshot::of(child.id(), 1, child.clone(), child.live());
-        received(&Snapshot::of(0, root.clone(), vec![listed]))
+    let snapshot = |root: &Session, _child: &Session| {
+        let listed = miso_core::test_support::child_with_outcome(root, "general", None);
+        received(&Snapshot::of(
+            0,
+            root.clone(),
+            vec![miso_client_listed(&listed)],
+        ))
     };
+    let loaded = |child: &Session| ChildSnapshot::of(child.id(), 1, child.clone(), child.live());
     let waits = |replicas: &Replicas| {
         let child = replicas.subagents().next().expect("the Subagent");
         (
@@ -395,8 +400,15 @@ fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
         &root.apply_live(&waiting),
         &child.apply_live(&waiting),
     ));
+    replicas.load(loaded(&child.apply_live(&waiting)));
     assert_eq!(waits(&replicas), (Some(pause), Some(pause)));
 
     replicas.reattach(snapshot(&root, &child));
+    replicas.load(loaded(&child));
     assert_eq!(waits(&replicas), (None, None));
+}
+
+/// `child` as the attach list names it.
+fn miso_client_listed(child: &Session) -> crate::protocol::ListedSubagent {
+    crate::protocol::ListedSubagent::of(child).expect("a Subagent")
 }

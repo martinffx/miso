@@ -34,7 +34,7 @@ impl Rig {
     pub(super) fn over(snapshot: Snapshot) -> Self {
         let wire = FakeConnection::default();
         let root = snapshot.session.id();
-        let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot);
+        let store = AgentStore::remote(Box::new(wire.clone()), open(), Attached::of(snapshot));
         Self { store, wire, root }
     }
 
@@ -89,7 +89,7 @@ pub(super) fn snapshot(session: Session) -> Snapshot {
         session,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -221,7 +221,7 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         session,
         live: vec![LiveChange::Mode("plan".into())],
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -339,7 +339,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
             session: fresh,
             live: vec![LiveChange::Mode("plan".into())],
             context_breakdown: None,
-            children: Vec::new(),
+            subagents: Vec::new(),
             mcp: None,
             project_servers: None,
             sandbox: None,

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use miso_client::{
     AttachParams, ChildSnapshot, Client, ClientCall, ClientMessage, HelloResult, Incoming,
-    OpenParams, OpenStart, Opened, RpcError, ServerMessage, ServerResult, Snapshot, Update,
-    feed_commit, test_build_id,
+    ListedSubagent, OpenParams, OpenStart, Opened, RpcError, ServerMessage, ServerResult, Snapshot,
+    Update, feed_commit, test_build_id,
 };
 use miso_core::project::SessionOrigin;
 use miso_core::protocol::{Action, AgentError, Decision, Outcome, Reply, RequestId};
@@ -192,12 +192,31 @@ impl Daemon {
         attach.id
     }
 
-    /// The Client attaches, and gets the Sessions as they are now.
+    /// The Client attaches, and gets the root as it is now plus the list of Subagents. Each
+    /// listed Subagent's Session then answers the `subagent` call the Client sends for it.
     pub(super) fn serve_attach(&mut self, children: Vec<ChildSnapshot>) {
         let id = self.next_attach();
-        let snapshot = Snapshot::of(self.seq, self.session.clone(), children);
+        let listed = children
+            .iter()
+            .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
+            .collect();
+        let snapshot = Snapshot::of(self.seq, self.session.clone(), listed);
         self.answer(id, ServerResult::Snapshot(Box::new(snapshot)));
         self.lagged = false;
+        for child in children {
+            self.serve_subagent(child);
+        }
+    }
+
+    /// Answers the Client's `subagent` call for one Subagent with its Session.
+    pub(super) fn serve_subagent(&mut self, child: ChildSnapshot) {
+        let call = self.next_call().expect("the Client asks for the Subagent");
+        let ClientCall::Subagent(params) = call.call else {
+            panic!("not a subagent call: {:?}", call.call);
+        };
+        assert_eq!(params.session_id, self.session.id());
+        assert_eq!(params.subagent_id, child.session_id);
+        self.answer(call.id, ServerResult::Subagent(Box::new(child)));
     }
 
     /// The Client fell behind: it is told, and gets no more updates until it attaches again.

@@ -222,18 +222,18 @@ fn reopen(mut seated: Seated, open: OpenParams) -> Result<Seated, ConnectError> 
             "the daemon answered open with something else".into(),
         ));
     };
-    let attach = ClientCall::Attach(AttachParams {
+    let attach = AttachParams {
         plan_reviews: false,
         session_id: opened.session_id,
-    });
-    let ServerResult::Snapshot(snapshot) = call(&mut seated.client, attach)? else {
-        return Err(ConnectError::Open(
-            "the daemon answered attach with something else".into(),
-        ));
     };
+    let attached = seated.client.attach(attach).map_err(|error| match error {
+        ConnectError::NotFound(message) => ConnectError::NotFound(message),
+        other => other,
+    })?;
     Ok(Seated {
         opened,
-        snapshot,
+        snapshot: attached.snapshot,
+        subagents: attached.subagents,
         ..seated
     })
 }
@@ -265,7 +265,7 @@ fn call(client: &mut Daemon, call: ClientCall) -> Result<ServerResult, ConnectEr
 }
 
 /// Reads `client` until `read` is done with a message, for at most `PATIENCE`.
-fn wait<T>(client: &Daemon, mut read: impl FnMut(Inbound) -> Option<T>) -> Result<T, String> {
+fn wait<T>(client: &mut Daemon, mut read: impl FnMut(Inbound) -> Option<T>) -> Result<T, String> {
     let until = Instant::now() + PATIENCE;
     loop {
         for inbound in client.drain() {

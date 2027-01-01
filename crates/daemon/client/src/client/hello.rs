@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use semver::Version;
 use uuid::Uuid;
 
-use super::{Client, ConnectError, Inbound, Launcher, Seated};
+use super::{Attached, Client, ConnectError, Inbound, Launcher, Seated};
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, HelloParams, HelloResult, OpenParams, ServerMessage,
     ServerResult,
@@ -193,21 +193,22 @@ impl Client {
                 "the daemon answered open with something else".into(),
             ));
         };
-        let attach = ClientCall::Attach(AttachParams {
+        let attach = AttachParams {
             plan_reviews,
             session_id: opened.session_id,
-        });
-        let ServerResult::Snapshot(snapshot) = client.call(attach)? else {
-            return Err(ConnectError::Open(
-                "the daemon answered attach with something else".into(),
-            ));
         };
+        let Attached {
+            snapshot,
+            subagents,
+            ..
+        } = client.attach(attach)?;
         Ok(Seated {
             client,
             standing,
             daemon_version,
             opened,
             snapshot,
+            subagents,
         })
     }
 

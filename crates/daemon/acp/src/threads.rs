@@ -435,11 +435,15 @@ fn seat(
         daemon_version: _,
         opened,
         snapshot,
+        subagents,
     } = seated;
     if let Standing::Other(version) = standing {
         tracing::warn!(%version, "the daemon is from another miso");
     }
-    let replicas = Replicas::new(*snapshot);
+    let mut replicas = Replicas::new(*snapshot);
+    for child in subagents {
+        replicas.load(child);
+    }
     let root = opened.origin.workspace_root().to_path_buf();
     let workspace = Workspace {
         root: root.clone(),

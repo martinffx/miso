@@ -79,19 +79,11 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
 
     // The root snapshot saw the earlier call, but the child's feed has gone away.
     for copy in [&running, &previous] {
-        let snapshot = follow
-            .child_snapshot(child_id, copy)
-            .await
-            .unwrap()
-            .unwrap();
+        let snapshot = follow.subagent(child_id, Some(copy)).await.unwrap();
         assert_eq!(snapshot.session.usage().last_call, copy.usage().last_call);
         assert!(snapshot.context_breakdown.is_none());
     }
-    let snapshot = follow
-        .child_snapshot(child_id, &finished)
-        .await
-        .unwrap()
-        .unwrap();
+    let snapshot = follow.subagent(child_id, Some(&finished)).await.unwrap();
     assert_eq!(
         snapshot.context_breakdown.as_ref(),
         finished.live().context_breakdown()
@@ -185,15 +177,19 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
         0
     );
     assert!(previous.session.live().context_breakdown().is_none());
-    // The root saw the first Assignment running, but the child's snapshot already held the
-    // second. The first end is still queued and the second join will replay the same lines.
+    // The root saw the first Assignment running, but the Subagent's Session the Client loaded
+    // already held the second. The first end is still queued and the second join will replay the
+    // same lines.
+    let listed = miso_client::ListedSubagent::of(&finished).expect("the Subagent is listed");
+    assert_eq!(listed.assignment_number, 1);
     let snapshot = ChildSnapshot::of(
         child_id,
         lines.last().unwrap().seq,
         finished,
         Session::default().live(),
     );
-    let mut attached = Replicas::new(Snapshot::of(0, root, vec![snapshot]));
+    let mut attached = Replicas::new(Snapshot::of(0, root, vec![listed]));
+    attached.load(snapshot);
     attached
         .apply(
             id,
@@ -387,11 +383,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
         replicas.apply(id, Update::Lagged),
         Err(Gap::Lagged)
     ));
-    let snapshot = follow
-        .child_snapshot(child_id, &finished)
-        .await
-        .unwrap()
-        .unwrap();
+    let snapshot = follow.subagent(child_id, Some(&finished)).await.unwrap();
     assert_eq!(snapshot.context_breakdown, retained);
 }
 

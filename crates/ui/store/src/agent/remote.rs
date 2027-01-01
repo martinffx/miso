@@ -24,9 +24,9 @@ use super::{AgentState, AgentStore};
 use crate::turn::TurnSummary;
 use miso_client::Inbound;
 use miso_client::{
-    AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams,
-    OpenStart, ReloadParams, RequestParams, RpcError, SandboxStatus, ServerMessage, ServerResult,
-    ShutdownParams, Snapshot, Unfollowable, Update,
+    AttachParams, Attached, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams,
+    ListedSubagent, OpenParams, OpenStart, ReloadParams, RequestParams, RpcError, SandboxStatus,
+    ServerMessage, ServerResult, ShutdownParams, Snapshot, SubagentParams, Unfollowable, Update,
 };
 use miso_core::config::{LoadedConfig, ModelNames};
 use miso_core::file_search::FileReference;
@@ -60,9 +60,9 @@ pub trait DaemonConnection: Send {
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
     /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
-    /// answering the Snapshot and the Daemon's build version. The connection is the new one from
-    /// then on.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)>;
+    /// answering the root and each Subagent it lists, with the Daemon's build version. The
+    /// connection is the new one from then on.
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)>;
 }
 
 /// The Client-visible result of a successful `/reload`: the root's fresh catalogs and the
@@ -112,6 +112,12 @@ pub(super) struct Remote {
     root: Uuid,
     /// The children followed, each with the last log line folded into its copy.
     children: children::Followed,
+    /// The Subagents the root's latest Snapshot listed: each one's name and state, without its
+    /// Session. A listed Subagent is asked for with `subagent`, and its Session replaces the copy
+    /// the store held.
+    listed: Vec<ListedSubagent>,
+    /// The `subagent` calls the store sent and not answered, by the Subagent each names.
+    asking: HashMap<RequestId, Uuid>,
     /// The root as the Daemon's updates leave it, with the children's copies in its live state,
     /// and the last log line folded into it.
     replica: Replica,
@@ -158,12 +164,15 @@ impl std::fmt::Debug for Remote {
 }
 
 impl Remote {
-    fn new(connection: Box<dyn DaemonConnection>, open: OpenParams, snapshot: Snapshot) -> Self {
+    fn new(connection: Box<dyn DaemonConnection>, open: OpenParams, attached: Attached) -> Self {
+        let root = attached.snapshot.session.id();
         let mut remote = Self {
             connection,
             open,
-            root: snapshot.session.id(),
+            root,
             children: children::Followed::new(),
+            listed: Vec::new(),
+            asking: HashMap::new(),
             replica: Replica::new(0, Session::default()),
             published: Session::default(),
             replies: HashMap::new(),
@@ -181,7 +190,7 @@ impl Remote {
             reloaded: None,
             sandbox: None,
         };
-        remote.fold_snapshot(snapshot);
+        remote.fold_attached(attached);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
         // recovery, first to acknowledge) — one a later Snapshot first reveals (recovery after
         // this Client attached, or this store's own rejected file reference whose lines fell in a
@@ -362,20 +371,24 @@ impl Remote {
         self.connection.send(&ClientMessage { id, call }).is_ok()
     }
 
-    /// Folds everything that arrived into the copy and republishes it.
+    /// Folds everything that arrived into the copy and republishes it. An attach reply sends the
+    /// `subagent` calls as it is folded, so what arrived meanwhile is read once more: never until
+    /// the Daemon is quiet, which would hold the frame.
     pub(super) fn drain(&mut self) {
-        let arrived = self.connection.drain();
-        if arrived.is_empty() {
-            return;
-        }
-        let (copy, entitled) = (self.session().clone(), self.entitled.len());
-        for inbound in arrived {
-            self.handle(inbound);
-        }
-        // `visible` builds a new Session when it hides a restoration, so a batch that changed
-        // nothing keeps what was published (ADR-0012: no-ops publish nothing).
-        if self.entitled.len() != entitled || !self.session().same(&copy) {
-            self.published = self.visible();
+        for _ in 0..2 {
+            let arrived = self.connection.drain();
+            if arrived.is_empty() {
+                return;
+            }
+            let (copy, entitled) = (self.session().clone(), self.entitled.len());
+            for inbound in arrived {
+                self.handle(inbound);
+            }
+            // `visible` builds a new Session when it hides a restoration, so a batch that changed
+            // nothing keeps what was published (ADR-0012: no-ops publish nothing).
+            if self.entitled.len() != entitled || !self.session().same(&copy) {
+                self.published = self.visible();
+            }
         }
     }
 
@@ -430,8 +443,8 @@ impl Remote {
             ..self.open.clone()
         };
         match self.connection.reconnect(&open) {
-            Ok((snapshot, version)) => {
-                self.fold_snapshot(snapshot);
+            Ok((attached, version)) => {
+                self.fold_attached(attached);
                 // After the fold, which replaces the copy the error would be shown on. A Session
                 // the Daemon reports with yolo on took the request before the drop.
                 if self.session().yolo() {
@@ -483,6 +496,10 @@ impl Remote {
             ServerResult::Snapshot(snapshot) if snapshot.session.id() == self.root => {
                 self.fold_snapshot(*snapshot);
             }
+            ServerResult::Subagent(snapshot) if self.asking.contains_key(&id) => {
+                self.asking.remove(&id);
+                self.load_subagent(*snapshot);
+            }
             ServerResult::Opened(_) if self.recovery == Recovery::Opening(id) => self.attach(),
             ServerResult::Files(files) if self.files == Files::Asked(id) => {
                 self.files = Files::Found(files);
@@ -506,12 +523,23 @@ impl Remote {
             }
             ServerResult::Opened(_)
             | ServerResult::Snapshot(_)
+            | ServerResult::Subagent(_)
             | ServerResult::Hello(_)
             | ServerResult::Shutdown
             | ServerResult::Files(_)
             | ServerResult::Git(_)
             | ServerResult::Sessions(_) => {}
         }
+    }
+
+    /// Files the Session of a Subagent the store asked for: it becomes that Subagent's copy and is
+    /// followed from the line it arrived at.
+    fn load_subagent(&mut self, child: miso_client::ChildSnapshot) {
+        let mut next = self.session().clone();
+        if let Some((id, cursor)) = children::install_one(&mut next, &self.listed, child) {
+            self.children.insert(id, cursor);
+        }
+        self.set_session(next);
     }
 
     /// Delivers `reply` to the request it answers, and learns what it entitles the store to.
@@ -558,6 +586,11 @@ impl Remote {
     /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
+        if let Some(subagent_id) = self.asking.remove(&id) {
+            // A Subagent whose Session could not be loaded stays listed with no copy of its own.
+            tracing::warn!(%subagent_id, %error, "a Subagent's Session could not be loaded");
+            return;
+        }
         if self
             .reloading
             .as_ref()
@@ -632,19 +665,25 @@ impl Remote {
         };
     }
 
-    /// Replaces the copy with `snapshot`: its Session with its Live Changes applied.
-    fn fold_snapshot(&mut self, snapshot: Snapshot) {
+    /// Replaces the copy with the attach: its Session with its Live Changes applied, the Subagents
+    /// the Snapshot listed, and each Subagent's Session the attach carried. Every other listed
+    /// Subagent is asked for with `subagent` from `load_listed`.
+    fn fold_attached(&mut self, attached: Attached) {
+        let Attached {
+            snapshot,
+            subagents,
+        } = attached;
         let Snapshot {
             seq,
             mut session,
             live,
-            children,
+            subagents: listed,
             context_breakdown,
             mcp,
             project_servers,
             sandbox,
             provider_pause,
-        } = snapshot;
+        } = *snapshot;
         if sandbox.is_some() {
             self.sandbox = sandbox;
         }
@@ -659,12 +698,54 @@ impl Remote {
         if let Some(summary) = project_servers {
             session = session.apply_live(&LiveChange::ProjectServers(Some(summary)));
         }
-        // The children it lists replace the copies held.
-        self.children = children::install(&mut session, children);
+        // The Sessions it carried replace the copies held; the rest of the list is asked for. A
+        // copy the store already held and the attach loaded no Session for is kept until the ask
+        // is answered, so a store that cannot ask keeps what it had.
+        let carried: Vec<Uuid> = subagents.iter().map(|child| child.session_id).collect();
+        let held: Vec<Session> = self
+            .session()
+            .live()
+            .children()
+            .iter()
+            .map(|(_, copy)| copy.clone())
+            .collect();
+        self.children = children::install(&mut session, held, &listed, subagents);
         self.root = session.id();
+        self.listed = listed;
         self.appeared.clear();
         self.replica = Replica::new(seq, with_stored_settings(session));
         self.recovery = Recovery::Following;
+        self.load_listed(&carried);
+    }
+
+    /// Replaces the copy with `snapshot`, its Session with its Live Changes applied, with no
+    /// Subagent Session: each listed Subagent is asked for with `subagent`.
+    fn fold_snapshot(&mut self, snapshot: Snapshot) {
+        self.fold_attached(Attached::of(snapshot));
+    }
+
+    /// Asks for the Session of every listed Subagent the attach loaded no Session for (`carried`).
+    /// Each answer is filed by `load_subagent`, and replaces any copy the store held before.
+    fn load_listed(&mut self, carried: &[Uuid]) {
+        if self.recovery != Recovery::Following {
+            return;
+        }
+        let wanted: Vec<Uuid> = self
+            .listed
+            .iter()
+            .map(|listed| listed.session_id)
+            .filter(|id| !carried.contains(id) && !self.asking.values().any(|asked| asked == id))
+            .collect();
+        for subagent_id in wanted {
+            let id = Uuid::new_v4();
+            let call = ClientCall::Subagent(SubagentParams {
+                session_id: self.root,
+                subagent_id,
+            });
+            if self.send_call(id, call) {
+                self.asking.insert(id, subagent_id);
+            }
+        }
     }
 
     /// Folds `update` into the copy, and notes the restorations committed lines added: a later
@@ -785,13 +866,14 @@ fn with_stored_settings(session: Session) -> Session {
 
 impl AgentStore {
     /// A store whose Agent is the Daemon behind `connection`. `open` is the open the Client made
-    /// (its directory and environment), and `snapshot` the root attached.
+    /// (its directory and environment), and `attached` what the Client's attach answered: the root
+    /// and each Subagent it had loaded.
     pub fn remote(
         connection: Box<dyn DaemonConnection>,
         open: OpenParams,
-        snapshot: Snapshot,
+        attached: Attached,
     ) -> Self {
-        let remote = Remote::new(connection, open, snapshot);
+        let remote = Remote::new(connection, open, attached);
         let root = Some(remote.published().clone());
         Self {
             state: AgentState {

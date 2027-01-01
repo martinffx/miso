@@ -96,11 +96,21 @@ impl Session {
     pub fn usage_with_running_subagents(&self) -> SessionUsage {
         let mut total = self.usage.clone();
         for (_, child) in self.live().children() {
-            if let Some(open) = child.delegation().filter(|d| !d.is_settled()) {
-                total.absorb(usage_since(child.usage(), &open.start().usage));
+            if let Some(usage) = child.open_assignment_usage() {
+                total.absorb(usage);
             }
         }
         total
+    }
+
+    /// What this Session's open Assignment has spent: its usage less what it was when the
+    /// Assignment began, which is the part its Delegating Session has not absorbed yet. `None`
+    /// for a root, and for a settled Assignment, whose usage the Delegating Session already holds.
+    pub fn open_assignment_usage(&self) -> Option<SessionUsage> {
+        let open = self
+            .delegation()
+            .filter(|delegation| !delegation.is_settled())?;
+        Some(usage_since(&self.usage, &open.start().usage))
     }
 }
 

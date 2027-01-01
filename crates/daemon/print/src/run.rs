@@ -7,8 +7,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Instant;
 
 use miso_client::{
-    Answer, AttachParams, ClientCall, ClientMessage, Follow, Gap, Inbound, REASON_GRACE, Receiving,
-    Replicas, RequestParams, RpcError, Seated, Sending, ServerMessage, ServerResult,
+    Answer, AttachParams, Attaching, ClientCall, ClientMessage, Follow, Gap, Inbound, Load,
+    REASON_GRACE, Receiving, Replicas, RequestParams, RpcError, Seated, Sending, ServerMessage,
+    ServerResult, Snapshot, SubagentParams,
 };
 use miso_core::protocol::{Action, Reply, RequestId, SubmissionId};
 use miso_core::session_log::Seq;
@@ -61,7 +62,10 @@ pub fn run(
         stderr,
     } = output;
     let (sending, receiving) = seated.client.split();
-    let replicas = Replicas::new(*seated.snapshot);
+    let mut replicas = Replicas::new(*seated.snapshot);
+    for child in seated.subagents {
+        replicas.load(child);
+    }
     let mut run = Run {
         printed: Printed::before_prompt(&replicas),
         ownership: Ownership::before_prompt(&replicas),
@@ -69,6 +73,7 @@ pub fn run(
         interrupted: false,
         cancel: None,
         attaching: None,
+        loading: None,
         decided: HashSet::new(),
         follow: Follow::new(replicas),
         sending,
@@ -114,6 +119,9 @@ struct Run<E> {
     cancel: Option<Cancel>,
     /// The call for a fresh Snapshot. What the Daemon sends before it is older, and dropped.
     attaching: Option<RequestId>,
+    /// The Snapshot the re-attach answered, and the load of the Subagents it listed. Messages
+    /// that arrive meanwhile are held by the load.
+    loading: Option<(Snapshot, Attaching)>,
     /// The waiting calls and questions already denied or declined.
     decided: HashSet<ItemId>,
     /// Dropping it closes the connection, which ends the thread that reads.
@@ -241,6 +249,15 @@ impl<E: Write> Run<E> {
     }
 
     fn receive(&mut self, inbound: Inbound) -> Result<(), String> {
+        if let Some((snapshot, mut load)) = self.loading.take() {
+            match load.receive(inbound) {
+                None => {
+                    self.loading = Some((snapshot, load));
+                    return Ok(());
+                }
+                Some(loaded) => return self.attached(snapshot, loaded),
+            }
+        }
         match inbound {
             Inbound::Message(ServerMessage::SessionUpdate { .. }) if self.attaching.is_some() => {}
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
@@ -261,10 +278,20 @@ impl<E: Write> Run<E> {
                     return Err("the daemon answered attach with something else".into());
                 };
                 self.attaching = None;
-                if self.follow.resnapshot(*snapshot) {
-                    self.ownership.ambiguous_prompt();
+                let (mut load, asks) = Attaching::start(&snapshot);
+                for (ask, subagent_id) in asks {
+                    let call = ClientCall::Subagent(SubagentParams {
+                        session_id: snapshot.session.id(),
+                        subagent_id,
+                    });
+                    self.sending
+                        .send(&ClientMessage { id: ask, call })
+                        .map_err(|_| LOST.to_string())?;
                 }
-                self.changed()?;
+                match load.take_if_finished() {
+                    Some(loaded) => return self.attached(*snapshot, loaded),
+                    None => self.loading = Some((*snapshot, load)),
+                }
             }
             Inbound::Message(ServerMessage::Result {
                 id,
@@ -301,6 +328,23 @@ impl<E: Write> Run<E> {
                 tracing::warn!(?error, "lost the daemon");
                 return Err(LOST.into());
             }
+        }
+        Ok(())
+    }
+
+    /// The Daemon answered a re-attach's `attach` and every `subagent` it listed: the Snapshot
+    /// replaces the Sessions, and the messages that arrived while the load ran are read again in
+    /// order.
+    fn attached(&mut self, snapshot: Snapshot, loaded: Load) -> Result<(), String> {
+        if self.follow.resnapshot(snapshot) {
+            self.ownership.ambiguous_prompt();
+        }
+        for child in loaded.subagents {
+            self.follow.load(child);
+        }
+        self.changed()?;
+        for inbound in loaded.held {
+            self.receive(inbound)?;
         }
         Ok(())
     }

@@ -3,20 +3,6 @@
 use super::*;
 use miso_client::{AttachParams, Snapshot};
 
-/// Room for every answer here but the ones made to be too big.
-const LIMIT: usize = 64 * 1024;
-
-impl Fixture {
-    /// A Client of a Server that writes no line over `LIMIT`, with `id` open.
-    async fn open_limited(&self, start: OpenStart) -> (Client, Uuid) {
-        let server = Server::with_max_line(self.registry.clone(), LIMIT, test_build_id());
-        let mut client = self.connect_to(server, 1 << 20);
-        client.hello().await;
-        let id = client.open(start).await;
-        (client, id)
-    }
-}
-
 async fn attach(client: &mut Client, session_id: Uuid) -> Response {
     client
         .call(ClientCall::Attach(AttachParams {

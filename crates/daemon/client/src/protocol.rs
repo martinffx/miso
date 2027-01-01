@@ -41,7 +41,8 @@ pub fn test_build_id() -> semver::Version {
 /// 0.2.0 does not talk to 0.1.0. `PlanDecision::{Approve, Revise, Refresh}` replace `BuildHere`,
 /// `BuildFresh` and `Feedback`. 0.1.0 cannot read `ToolResult::InterruptedByRestart`, or open a
 /// Session Log that records the Session's Mode or continuation, and it never shows the plan a
-/// User Item was approved with.
+/// User Item was approved with. 0.1.0 cannot read a `Snapshot`, whose `children` became
+/// `subagents`, and answers the `subagent` request with `method not found`.
 pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
@@ -49,10 +50,10 @@ pub use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::MAX_TITLE_CHARS;
 pub use message::{
-    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
-    HelloParams, HelloResult, OpenParams, OpenStart, Opened, ReloadParams, RequestParams,
-    SandboxBackend, SandboxStatus, ServerMessage, ServerResult, SessionEntry, SessionsParams,
-    ShutdownParams, Snapshot, Update,
+    AttachParams, Attached, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams,
+    GitParams, HelloParams, HelloResult, ListedState, ListedSubagent, OpenParams, OpenStart,
+    Opened, ReloadParams, RequestParams, SandboxBackend, SandboxStatus, ServerMessage,
+    ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Update,
 };
 
 #[cfg(test)]

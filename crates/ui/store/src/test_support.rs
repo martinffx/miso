@@ -5,7 +5,8 @@ use crate::agent::children_slice;
 use crate::agent::remote::fake::FakeConnection;
 use miso_client::Inbound;
 use miso_client::{
-    ChildSnapshot, ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot, Update,
+    Attached, ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage,
+    ServerResult, Snapshot, Update,
 };
 use miso_core::identity::Same;
 use miso_core::session_log::Seq;
@@ -45,8 +46,8 @@ pub fn answered(id: uuid::Uuid, result: ServerResult) -> Inbound {
 /// A store whose Agent is a fake Daemon connection holding an empty Session: it sees that
 /// Session and sends over `wire`.
 pub fn detached_over(wire: &FakeConnection) -> AgentStore {
-    let snapshot = Snapshot::of(0, Session::default(), Vec::new());
-    AgentStore::remote(Box::new(wire.clone()), open_params(), snapshot)
+    let attached = Attached::of(Snapshot::of(0, Session::default(), Vec::new()));
+    AgentStore::remote(Box::new(wire.clone()), open_params(), attached)
 }
 
 /// A store over a fake Daemon connection nobody reads or answers, for the tests whose Agent
@@ -100,9 +101,14 @@ impl LiveFixture {
         }
     }
 
-    /// A store over the fake connection, attached to the Session as it is now.
+    /// A store over the fake connection, attached to the Session as it is now, with each Subagent
+    /// the root lists already loaded: this fixture plays a Daemon that answers no `subagent`.
     pub fn store(&self) -> AgentStore {
-        AgentStore::remote(Box::new(self.wire.clone()), open_params(), self.snapshot())
+        let attached = self.attached();
+        for child in &attached.subagents {
+            self.wire.holding_subagent(child.clone());
+        }
+        AgentStore::remote(Box::new(self.wire.clone()), open_params(), attached)
     }
 
     /// What the store sent, and a way to answer it.
@@ -226,23 +232,39 @@ impl LiveFixture {
         self.live.publish_for_test(session);
         self.seq += 1;
         self.wire.reconnects_with(Ok(self.snapshot()));
+
         self.wire.arrive(Inbound::Disconnected(None));
         self.queue_progress();
     }
 
-    /// The Session as a Snapshot, as a Client receives it: its live state as Live Changes and a
-    /// snapshot per child listed, sent as JSON so what the wire drops (the live state a Snapshot
-    /// does not carry, a child that is not delegated) never reaches the store.
+    /// The Session as a Snapshot, as a Client receives it: its live state as Live Changes and the
+    /// list of its Subagents, sent as JSON so what the wire drops (the live state a Snapshot does
+    /// not carry, a child that is not delegated) never reaches the store.
     fn snapshot(&self) -> Snapshot {
         let session = self.live.session().clone();
-        let children = session
+        let listed = session
+            .live()
+            .children()
+            .iter()
+            .filter_map(|(_, child)| ListedSubagent::of(child))
+            .collect();
+        let snapshot = Snapshot::of(self.seq, session, listed);
+        serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
+    }
+
+    /// The Session as an attach answers it: the Snapshot and each Subagent it lists.
+    fn attached(&self) -> Attached {
+        let session = self.live.session().clone();
+        let loaded = session
             .live()
             .children()
             .iter()
             .map(|(id, child)| ChildSnapshot::of(*id, 0, child.clone(), child.live()))
             .collect();
-        let snapshot = Snapshot::of(self.seq, session, children);
-        serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
+        Attached {
+            snapshot: Box::new(self.snapshot()),
+            subagents: loaded,
+        }
     }
 
     /// Queues the tool progress the Daemon sends right after a Snapshot, which is the only way
@@ -267,12 +289,17 @@ impl LiveFixture {
     }
 
     /// Queues the current Session to arrive at the store's next drain, as the answer to an attach.
+    /// Each Subagent it lists is held by the fake connection, so the `subagent` calls the store
+    /// then sends for them are answered.
     fn send_snapshot(&mut self) {
         self.seq += 1;
-        let snapshot = self.snapshot();
+        let attached = self.attached();
+        for child in &attached.subagents {
+            self.wire.holding_subagent(child.clone());
+        }
         self.wire.arrive(answered(
             uuid::Uuid::new_v4(),
-            ServerResult::Snapshot(Box::new(snapshot)),
+            ServerResult::Snapshot(attached.snapshot),
         ));
         self.queue_progress();
     }

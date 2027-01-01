@@ -368,7 +368,7 @@ What a Live Session sends to those following it, until it ends or closes its log
 _Avoid_: Subscription, stream (a provider's).
 
 **Snapshot**:
-A Session as of its last written line, which a follower starts from before the Feed's next updates; on the Protocol it also carries the live state as Live Changes and a Snapshot of each child it lists.
+A Session as of its last written line, which a follower starts from before the Feed's next updates; on the Protocol it also carries the live state as Live Changes and a list of its Subagents, without their Sessions: a Client asks for the Snapshot of each one by itself.
 _Avoid_: dump, copy.
 
 **Replica**:

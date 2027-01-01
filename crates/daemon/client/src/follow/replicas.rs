@@ -7,7 +7,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::waiting::Waiting;
-use crate::protocol::{ChildSnapshot, Snapshot, Unfollowable, Update};
+use crate::protocol::{ChildSnapshot, ListedState, Snapshot, Unfollowable, Update};
 use miso_core::identity::Same;
 use miso_core::provider::types::ProviderPause;
 use miso_core::replica::{NeedsAttach, Replica};
@@ -74,13 +74,14 @@ pub struct Replicas {
 }
 
 impl Replicas {
-    /// The Sessions of a Snapshot, with its Live Changes applied.
+    /// The Sessions of a Snapshot, with its Live Changes applied. The Subagents it lists are known
+    /// from the list alone: each one's Session arrives later (`load`).
     pub fn new(snapshot: Snapshot) -> Self {
         let Snapshot {
             seq,
             session,
             live,
-            children,
+            subagents,
             context_breakdown,
             mcp: _,
             project_servers: _,
@@ -91,38 +92,13 @@ impl Replicas {
         let imported = imported_results(&session);
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
-        let mut followed = Vec::new();
-        for child in children {
-            let ChildSnapshot {
-                session_id,
-                seq,
-                session,
-                live,
-                provider_pause,
-                context_breakdown,
-            } = child;
-            let session = with_live(session, &live, provider_pause, context_breakdown);
-            // A Snapshot also holds finished children, read from their logs, for which no
-            // `ChildEnded` follows: one that settled in its own log, or whose result the root
-            // imported, has ended.
-            let ended = session.delegation().is_some_and(|delegation| {
-                delegation.is_settled()
-                    || imported.contains(&(session_id, delegation.assignment_number()))
-            });
-            seen.insert(session_id);
-            if !ended {
-                unfinished.insert(session_id);
-            }
-            match session.delegation().cloned() {
-                Some(delegation) => followed.push(Child {
-                    id: session_id,
-                    outcome: delegation.outcome().cloned(),
-                    delegation,
-                    replica: Replica::new(seq, session),
-                }),
-                None => {
-                    tracing::warn!(%session_id, "a snapshot listed a child that is not a subagent")
-                }
+        for listed in subagents {
+            seen.insert(listed.session_id);
+            // A list can be ahead of the root: a Subagent whose Assignment the root has already
+            // imported a result for has ended, whatever the list says.
+            let ended = imported.contains(&(listed.session_id, listed.assignment_number));
+            if matches!(listed.state, ListedState::Running { .. }) && !ended {
+                unfinished.insert(listed.session_id);
             }
         }
         Self {
@@ -131,7 +107,41 @@ impl Replicas {
             named: spawned(&session).collect(),
             root: Replica::new(seq, session),
             unfinished,
-            children: followed,
+            children: Vec::new(),
+        }
+    }
+
+    /// Follows `child`, a Subagent's Session the Client asked for: the assignment it is on, and how
+    /// its own log has it. A Subagent whose Session the Client already holds is replaced by this
+    /// one, which is newer.
+    pub fn load(&mut self, child: ChildSnapshot) {
+        let ChildSnapshot {
+            session_id,
+            seq,
+            session,
+            live,
+            provider_pause,
+            context_breakdown,
+        } = child;
+        let session = with_live(session, &live, provider_pause, context_breakdown);
+        let Some(delegation) = session.delegation().cloned() else {
+            tracing::warn!(%session_id, "a loaded Subagent is not a delegated Session");
+            return;
+        };
+        self.seen.insert(session_id);
+        let loaded = Child {
+            id: session_id,
+            outcome: delegation.outcome().cloned(),
+            delegation,
+            replica: Replica::new(seq, session),
+        };
+        match self
+            .children
+            .iter_mut()
+            .find(|child| child.id == session_id)
+        {
+            Some(held) => *held = loaded,
+            None => self.children.push(loaded),
         }
     }
 

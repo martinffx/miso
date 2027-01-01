@@ -1,21 +1,26 @@
-//! A Client's follow of one root and the children it runs: every feed's updates, merged into
+//! A Client's follow of one root and the Subagents it asks for: every feed's updates, merged into
 //! one ordered stream of `session/update` messages.
 //!
 //! Each feed has one read outstanding at a time, so a feed's own updates keep their order. Across
-//! feeds the order that matters is kept by hand: a child's `Committed` lines follow the root's
+//! feeds the order that matters is kept by hand: a Subagent's `Committed` lines follow the root's
 //! `ChildStarted`, and its last updates come before the root's `ChildEnded`. The root announces a
-//! child's end only after the child wrote its last line, so everything the child will ever send
-//! is already queued on its feed by then, and the feed closes by itself when the child's Live
-//! Session drops: the Server holds the root's `ChildEnded` until the child's feed reads `Closed`.
+//! Subagent's end only after the Subagent wrote its last line, so everything the Subagent will ever
+//! send is already queued on its feed by then, and the feed closes by itself when its Live Session
+//! drops: the Server holds the root's `ChildEnded` until the Subagent's feed reads `Closed`.
+//!
+//! A Subagent the root announces with `ChildStarted` is caught up and followed at once. One that
+//! the attach list named is followed only when the Client asks for it with `subagent`, which takes
+//! the follow of that Subagent over: `ChildEnded` then passes at once for a Subagent the Server is
+//! not on the current Assignment of.
 //!
 //! The root's feed ends: `Closed`, and nothing more is followed. Any feed falls behind, or a
-//! child cannot be caught up: `Lagged`, and nothing more is followed, because the Client attaches
-//! again and starts from a snapshot of the root and every child together. `Lagged` always names
-//! the root, the Session the Client attaches again, whichever feed fell behind. A child's feed
-//! ends: that child is no longer followed, and no `Closed` is sent, because the
-//! root's `ChildEnded` already says so.
+//! Subagent cannot be caught up: `Lagged`, and nothing more is followed, because the Client attaches
+//! again and starts from a snapshot of the root and the list of its Subagents. `Lagged` always
+//! names the root, the Session the Client attaches again, whichever feed fell behind. A Subagent's
+//! feed ends: that Subagent is no longer followed, and no `Closed` is sent, because the root's
+//! `ChildEnded` already says so.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -26,12 +31,19 @@ use super::attach::attach_snapshot;
 use super::read::{finished_lines, finished_session, take_start};
 use miso_client::{ChildSnapshot, RpcError, ServerMessage, Update, progress};
 use miso_core::session_log::LogLine;
+use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::{LiveChange, Session};
 use miso_session::SessionStore;
 use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 
 type Pending = Pin<Box<dyn Future<Output = Step> + Send>>;
+
+/// A follow's generation for one Subagent: a step or an attachment of an older one is dropped.
+type Token = u64;
+
+/// The root's token, which never changes: the root is never taken over.
+const ROOT_TOKEN: Token = 0;
 
 /// What one read of a feed found.
 enum Read {
@@ -47,22 +59,36 @@ enum Step {
     /// A feed was read; its attachment comes back to be read again.
     Feed {
         id: Uuid,
+        token: Token,
         attachment: Attachment,
         read: Read,
     },
-    /// A child `ChildStarted` announced has been caught up, or could not be.
-    Joined { id: Uuid, caught: Option<Caught> },
+    /// A Subagent `ChildStarted` announced has been caught up, or could not be.
+    Joined {
+        id: Uuid,
+        token: Token,
+        caught: Option<Caught>,
+    },
 }
 
-/// A child's lines so far and, for a running child, the live state captured with those lines
-/// and the feed of subsequent updates. A finished child's breakdown arrives with `ChildEnded`.
+/// A Subagent's lines so far and, for a running one, the live state captured with those lines
+/// and the feed of subsequent updates. A finished one's breakdown arrives with `ChildEnded`.
 struct Caught {
     lines: Vec<LogLine>,
     attachment: Option<Attachment>,
 }
 
-/// The root's feed, parked until an ended child's feed has closed and its updates have been sent, so that they
-/// come before the root's `ChildEnded`.
+/// A Subagent the Server follows.
+#[derive(Clone, Copy)]
+struct Following {
+    token: Token,
+    /// The Assignment its feed was on when the follow attached, which `ChildEnded` of an earlier
+    /// one does not end.
+    assignment: Option<u32>,
+}
+
+/// The root's feed, parked until an ended Subagent's feed has closed and its updates have been
+/// sent, so that they come before the root's `ChildEnded`.
 struct Held {
     child: Uuid,
     ended: ServerMessage,
@@ -78,9 +104,16 @@ pub(super) struct Follow {
     /// Messages ready to send, in order.
     outbox: VecDeque<ServerMessage>,
     pending: FuturesUnordered<Pending>,
-    /// The children still followed, joining or attached.
-    running: HashSet<Uuid>,
+    /// The Subagents still followed, by their generation.
+    running: HashMap<Uuid, Following>,
+    /// The Assignment number last announced for each Subagent, from the attach list and then from
+    /// `ChildStarted`.
+    announced: HashMap<Uuid, u32>,
+    /// The next generation to hand a Subagent's follow.
+    next_token: Token,
     held: Option<Held>,
+    /// `Lagged` or `Closed` was sent: nothing more is followed.
+    stopped: bool,
 }
 
 impl Follow {
@@ -92,9 +125,18 @@ impl Follow {
             plan_reviews: None,
             outbox: VecDeque::new(),
             pending: FuturesUnordered::new(),
-            running: HashSet::new(),
+            running: HashMap::new(),
+            announced: HashMap::new(),
+            next_token: 1,
             held: None,
+            stopped: false,
         }
+    }
+
+    /// Records the Assignment number each Subagent of the attach list is on, so that a
+    /// `ChildEnded` of an earlier one passes at once.
+    pub(super) fn listed(&mut self, announced: impl IntoIterator<Item = (Uuid, u32)>) {
+        self.announced.extend(announced);
     }
 
     /// Sends `update` about Session `id` before anything the feeds bring.
@@ -105,24 +147,54 @@ impl Follow {
         });
     }
 
-    /// Follows the feed `attachment` started, of the root or of a running child.
-    pub(super) fn watch(&mut self, attachment: Attachment) {
-        if attachment.session_id != self.root {
-            self.running.insert(attachment.session_id);
-        }
-        self.read(attachment);
+    /// Whether this follow has sent `Lagged` or `Closed`: nothing more is followed, and the Client
+    /// attaches again.
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped
     }
 
-    fn read(&mut self, mut attachment: Attachment) {
+    /// Follows the feed `attachment` started, of the root or of a running Subagent.
+    pub(super) fn watch(&mut self, attachment: Attachment) {
+        let token = match attachment.session_id {
+            id if id == self.root => ROOT_TOKEN,
+            id => match self.running.get(&id) {
+                Some(following) => following.token,
+                None => return,
+            },
+        };
+        self.follow(token, attachment);
+    }
+
+    /// Follows `attachment` as the generation `token` of its Session, recording the Assignment a
+    /// Subagent is on. An attachment of a generation the Server has left is dropped.
+    fn follow(&mut self, token: Token, attachment: Attachment) {
         let id = attachment.session_id;
+        if id != self.root {
+            let assignment = attachment.assignment_number;
+            match self.running.get_mut(&id) {
+                Some(following) if following.token == token => following.assignment = assignment,
+                _ => return,
+            }
+            self.release_end(id);
+        }
+        self.read(id, token, attachment);
+    }
+
+    fn read(&mut self, id: Uuid, token: Token, mut attachment: Attachment) {
         self.pending.push(Box::pin(async move {
             let read = attachment.recv().await.into();
             Step::Feed {
                 id,
+                token,
                 attachment,
                 read,
             }
         }));
+    }
+
+    /// Whether `token` is still the generation followed for `id`. The root is never taken over.
+    fn current(&self, id: Uuid, token: Token) -> bool {
+        id == self.root || self.running.get(&id).is_some_and(|f| f.token == token)
     }
 
     /// The next message, or `None` when nothing is followed any more. Cancel safe: a step is
@@ -139,11 +211,14 @@ impl Follow {
 
     fn apply(&mut self, step: Step) {
         match step {
-            Step::Joined { caught: None, .. } => self.stop_with(Update::Lagged),
-            Step::Joined {
-                id,
-                caught: Some(Caught { lines, attachment }),
-            } => {
+            Step::Joined { id, token, caught } => {
+                if !self.current(id, token) {
+                    return;
+                }
+                let Some(Caught { lines, attachment }) = caught else {
+                    self.stop_with(Update::Lagged);
+                    return;
+                };
                 let after_seq = lines.last().map_or(0, |line| line.seq);
                 if !lines.is_empty() {
                     self.send(id, Update::Committed { lines });
@@ -158,31 +233,44 @@ impl Follow {
                             let change = LiveChange::ContextBreakdown(Some(details));
                             self.send(id, Update::Live { after_seq, change });
                         }
-                        self.read(attachment);
+                        self.follow(token, attachment);
                     }
                     None => self.child_done(id),
                 }
             }
             Step::Feed {
                 id,
+                token,
                 attachment,
                 read,
-            } => match read {
-                Read::Lagged => self.stop_with(Update::Lagged),
-                Read::Closed if id == self.root => self.stop_with(Update::Closed),
-                Read::Closed => self.child_done(id),
-                Read::Update(update) => self.forward(id, attachment, update),
-            },
+            } => {
+                if !self.current(id, token) {
+                    return;
+                }
+                match read {
+                    Read::Lagged => self.stop_with(Update::Lagged),
+                    Read::Closed if id == self.root => self.stop_with(Update::Closed),
+                    Read::Closed => self.child_done(id),
+                    Read::Update(update) => self.forward(id, token, attachment, update),
+                }
+            }
         }
     }
 
-    fn forward(&mut self, id: Uuid, attachment: Attachment, update: SessionUpdate) {
+    fn forward(&mut self, id: Uuid, token: Token, attachment: Attachment, update: SessionUpdate) {
         let mut ended = None;
         if id == self.root
             && let SessionUpdate::Live { change, .. } = &update
         {
             match change {
-                LiveChange::ChildStarted { session_id, .. } => self.join(*session_id),
+                LiveChange::ChildStarted {
+                    session_id,
+                    delegation,
+                } => {
+                    self.announced
+                        .insert(*session_id, delegation.assignment_number());
+                    self.join(*session_id);
+                }
                 LiveChange::ChildEnded { session_id, .. } => ended = Some(*session_id),
                 _ => {}
             }
@@ -191,8 +279,8 @@ impl Follow {
             session_id: id,
             update: update.into(),
         };
-        match ended.filter(|child| self.running.contains(child)) {
-            // The child's last updates are queued ahead of this one: its reads send them until
+        match ended.filter(|child| self.holds(*child)) {
+            // The Subagent's last updates are queued ahead of this one: its reads send them until
             // its feed closes, then this.
             Some(child) => {
                 self.held = Some(Held {
@@ -203,33 +291,72 @@ impl Follow {
             }
             None => {
                 self.outbox.push_back(message);
-                self.read(attachment);
+                self.read(id, token, attachment);
             }
         }
     }
 
-    /// Catches up on a child the root has announced, and follows it if it is still running.
+    /// Whether the root's `ChildEnded` of `child` waits for the Subagent's feed to close. It does
+    /// not when the Server is following an Assignment later than the one last announced: the end
+    /// is an old one, and the Subagent goes on.
+    fn holds(&self, child: Uuid) -> bool {
+        let Some(following) = self.running.get(&child) else {
+            return false;
+        };
+        match (self.announced.get(&child), following.assignment) {
+            (Some(announced), Some(followed)) => followed <= *announced,
+            _ => true,
+        }
+    }
+
+    /// Catches up on a Subagent the root has announced, and follows it if it is still running.
     fn join(&mut self, child: Uuid) {
-        if !self.running.insert(child) {
+        if self.running.contains_key(&child) {
             return;
         }
+        let token = self.token();
+        self.running.insert(
+            child,
+            Following {
+                token,
+                assignment: None,
+            },
+        );
         let (feed, store, root) = (self.children.get(child), self.store.clone(), self.root);
         self.pending.push(Box::pin(async move {
             Step::Joined {
                 id: child,
+                token,
                 caught: catch_up(feed, &store, root, child).await,
             }
         }));
     }
 
+    /// A fresh generation for one Subagent's follow.
+    fn token(&mut self) -> Token {
+        let token = self.next_token;
+        self.next_token += 1;
+        token
+    }
+
     /// Stops following `child`, and sends the root's `ChildEnded` that waited for it.
-    fn child_done(&mut self, child: Uuid) {
+    pub(super) fn child_done(&mut self, child: Uuid) {
         self.running.remove(&child);
+        self.release_end(child);
+    }
+
+    /// Sends the root's `ChildEnded` held for `child`, and reads the root again. A held end is
+    /// only of an Assignment the Server is still on: when it is following a later one, the end is
+    /// an old one and passes at once.
+    fn release_end(&mut self, child: Uuid) {
+        if self.holds(child) {
+            return;
+        }
         if self.held.as_ref().is_some_and(|held| held.child == child)
             && let Some(Held { ended, root, .. }) = self.held.take()
         {
             self.outbox.push_back(ended);
-            self.read(root);
+            self.read(self.root, ROOT_TOKEN, root);
         }
     }
 
@@ -238,50 +365,88 @@ impl Follow {
         self.pending.clear();
         self.running.clear();
         self.held = None;
+        self.stopped = true;
         self.send(self.root, update);
     }
 
-    /// A child the root lists, and, if it is still running, the start of following it. A
-    /// finished child whose Session Log cannot be read is skipped, as the Session Store skips it
-    /// when listing children.
-    pub(super) async fn child_snapshot(
+    /// Test fixture: ends the follow as a lagging or closed feed does.
+    #[cfg(test)]
+    pub(super) fn stop_with_for_test(&mut self, update: Update) {
+        self.stop_with(update);
+    }
+
+    /// Answers a Client's request for one Subagent `child` of the root, whose Session is `copy` as
+    /// the root last held it. Takes the follow of that Subagent over: a fresh generation, the
+    /// messages already queued for it dropped, its tool progress queued, and its feed read on from
+    /// the snapshot. A finished Subagent's Session is read from its log, and any `ChildEnded` the
+    /// root's feed was holding for it is sent.
+    ///
+    /// A failed read leaves the follow of `child` as it was.
+    pub(super) async fn subagent(
         &mut self,
         child: Uuid,
-        copy: &Session,
-    ) -> Result<Option<ChildSnapshot>, RpcError> {
+        copy: Option<&Session>,
+    ) -> Result<ChildSnapshot, RpcError> {
         let Some(feed) = self.children.get(child) else {
-            return Ok(
-                match finished_session(&self.store, self.root, child).await {
-                    // Only the root's copy of a finished child holds what happened to it (its error).
-                    Ok((seq, session)) => {
-                        // The child's log can advance between the root snapshot and feed removal.
-                        let matching = copy.delegation().zip(session.delegation()).is_some_and(
-                            |(previous, latest)| {
-                                previous.is_settled()
-                                    && previous.assignment_number() == latest.assignment_number()
-                            },
-                        );
-                        let mut snapshot = ChildSnapshot::of(child, seq, session, copy.live());
-                        if !matching {
-                            snapshot.context_breakdown = None;
-                        }
-                        Some(snapshot)
-                    }
-                    Err(error) => {
-                        tracing::warn!(%child, %error, "skipping a finished child that cannot be read");
-                        None
-                    }
-                },
-            );
+            let (seq, session) = finished_session(&self.store, self.root, child)
+                .await
+                .map_err(super::read::subagent_error)?;
+            let snapshot = snapshot_of(child, seq, session, copy);
+            // Nothing is followed any more: a held end for it has nothing left to wait for.
+            self.child_done(child);
+            return Ok(snapshot);
         };
         let (attachment, seq, session) = attach_snapshot(&feed).await?;
+        let token = self.take_over(child);
         for update in progress(&session, seq) {
             self.send(child, update);
         }
-        self.watch(attachment);
-        let live = session.live().clone();
-        Ok(Some(ChildSnapshot::of(child, seq, *session, &live)))
+        let snapshot = snapshot_of(child, seq, *session, copy);
+        self.follow(token, attachment);
+        Ok(snapshot)
     }
+
+    /// Takes the follow of `child` over: a fresh generation, and the messages already queued for it
+    /// dropped, because the answer's Snapshot is newer than they are.
+    fn take_over(&mut self, child: Uuid) -> Token {
+        self.outbox.retain(|message| {
+            !matches!(
+                message,
+                ServerMessage::SessionUpdate { session_id, .. } if *session_id == child
+            )
+        });
+        let token = self.token();
+        self.running.insert(
+            child,
+            Following {
+                token,
+                assignment: None,
+            },
+        );
+        token
+    }
+}
+
+/// A Subagent's Session as the Client is told it: its own, with the live state the root's copy
+/// holds when the two agree on the Assignment (the error, and the Context Breakdown of a finished
+/// one).
+fn snapshot_of(child: Uuid, seq: Seq, session: Session, copy: Option<&Session>) -> ChildSnapshot {
+    let Some(copy) = copy else {
+        let live = session.live().clone();
+        return ChildSnapshot::of(child, seq, session, &live);
+    };
+    // The Subagent's log can advance between the root's copy and its own read.
+    let matching = copy
+        .delegation()
+        .zip(session.delegation())
+        .is_some_and(|(previous, latest)| {
+            previous.is_settled() && previous.assignment_number() == latest.assignment_number()
+        });
+    let mut snapshot = ChildSnapshot::of(child, seq, session, copy.live());
+    if !matching {
+        snapshot.context_breakdown = None;
+    }
+    snapshot
 }
 
 impl From<Result<Option<SessionUpdate>, Lagged>> for Read {
@@ -294,14 +459,14 @@ impl From<Result<Option<SessionUpdate>, Lagged>> for Read {
     }
 }
 
-// review-decision: catch-up sends a child’s committed lines, then the active Provider Pause
+// review-decision: catch-up sends a Subagent's committed lines, then the active Provider Pause
 // and latest Context Breakdown captured at that sequence. Either can arrive before the
-// Server joins the feed. If the child has already finished, ChildEnded carries its final
+// Server joins the feed. If the Subagent has already finished, ChildEnded carries its final
 // breakdown. Other early Live Changes, including the first Mode and an early Error, are
 // still omitted. A Client joining mid-turn sees the turn when it commits. ChildEnded
 // reports failure, and reattaching restores the error for the Transcript. Reconsider if
 // a Client needs earlier errors, mid-turn text or another live field before reattaching.
-/// What a running or finished child has logged so far, and its feed if it is still running (its
+/// What a running or finished Subagent has logged so far, and its feed if it is still running (its
 /// log is read only when it has no feed, so it has finished);
 /// `None` when it can be neither followed nor read, which the Client recovers from by attaching
 /// again.
@@ -476,10 +641,9 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         let snapshot = Follow::new(root, ChildFeeds::default(), store)
-            .child_snapshot(child.id(), &child)
+            .subagent(child.id(), Some(&child))
             .await
-            .unwrap()
-            .expect("the log is read");
+            .unwrap();
 
         assert_eq!((snapshot.seq, snapshot.session), (1, child));
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
@@ -487,5 +651,6 @@ mod tests {
     }
 
     mod pause;
+    mod request;
     mod restart;
 }

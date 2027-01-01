@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::cli::LaunchOptions;
-use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
+use miso_client::{Attached, Catalogs, ClientMessage, OpenParams, OpenStart};
 use miso_client::{Client, ConnectError, DetachedDaemon, Inbound, Seated};
 use miso_client::{Standing, Target};
 use miso_core::config::ThemeName;
@@ -132,6 +132,7 @@ impl ClientApp {
             daemon_version: _,
             opened,
             mut snapshot,
+            subagents,
         } = open_asking(&target, &open, agree).map_err(io::Error::other)?;
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
@@ -181,7 +182,14 @@ impl ClientApp {
             target,
             ended: ended.clone(),
         };
-        let mut store = AgentStore::remote(Box::new(link), open, *snapshot);
+        let mut store = AgentStore::remote(
+            Box::new(link),
+            open,
+            Attached {
+                snapshot,
+                subagents,
+            },
+        );
         if yolo {
             // A refusal shows as an error line in the store, as the Daemon's reply arrives.
             store.set_yolo(true);
@@ -287,11 +295,15 @@ impl DaemonConnection for Link {
     }
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
         match Client::open_with_plan_reviews(&self.target, open, true) {
             Ok(seated) => {
+                let attached = Attached {
+                    snapshot: seated.snapshot,
+                    subagents: seated.subagents,
+                };
                 *self.client() = seated.client;
-                Ok((*seated.snapshot, Some(seated.daemon_version)))
+                Ok((attached, Some(seated.daemon_version)))
             }
             Err(error) => {
                 self.ended.note(error.to_string());

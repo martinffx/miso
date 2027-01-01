@@ -14,7 +14,7 @@ use super::harness::{
 };
 use super::open::{Open, start_reply};
 use crate::threads::Threads;
-use miso_client::{ChildSnapshot, Snapshot, Update};
+use miso_client::{ChildSnapshot, ListedSubagent, Snapshot, Update};
 use miso_core::protocol::{Action, Decision};
 use miso_core::types::event::{LiveDelta, SessionDraft};
 use miso_core::types::{Approver, ItemId, RunOutcome, Session};
@@ -551,24 +551,28 @@ async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_
             },
         },
     );
-    open.conn.serve_attach(Snapshot {
-        seq: open.script.seq(),
-        session: open.script.session().clone(),
+    let loaded = ChildSnapshot {
+        session_id: child.id,
+        seq: child.script.seq(),
+        session: child.script.session().clone(),
         live: Vec::new(),
-        context_breakdown: None,
-        children: vec![ChildSnapshot {
-            session_id: child.id,
-            seq: child.script.seq(),
-            session: child.script.session().clone(),
-            live: Vec::new(),
-            provider_pause: None,
-            context_breakdown: None,
-        }],
-        mcp: None,
-        project_servers: None,
-        sandbox: None,
         provider_pause: None,
-    });
+        context_breakdown: None,
+    };
+    open.conn.serve_attach_loaded(
+        Snapshot {
+            seq: open.script.seq(),
+            session: open.script.session().clone(),
+            live: Vec::new(),
+            context_breakdown: None,
+            subagents: vec![ListedSubagent::of(&loaded.session).expect("a Subagent")],
+            mcp: None,
+            project_servers: None,
+            sandbox: None,
+            provider_pause: None,
+        },
+        vec![loaded],
+    );
     child.end(&mut open.conn, done());
     open.tell("marker");
 

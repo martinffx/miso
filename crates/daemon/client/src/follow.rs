@@ -16,6 +16,9 @@ mod prompt;
 mod replicas;
 mod waiting;
 
+pub(crate) mod load;
+
+pub use load::{Attaching, Load, Loader};
 pub use prompt::{Answer, PromptCalls, REASON_GRACE, RootLoop, running};
 pub use replicas::{Gap, Replicas, Subagent, Work};
 pub use waiting::Waiting;
@@ -100,6 +103,12 @@ impl Follow {
             self.replicas.seq(),
             root_loop,
         )
+    }
+
+    /// Follows `child`, a Subagent's Session asked for with `subagent`. A Subagent whose Session
+    /// was already followed is replaced by this one, which is newer.
+    pub fn load(&mut self, child: crate::protocol::ChildSnapshot) {
+        self.replicas.load(child);
     }
 
     /// The Sessions followed: the root and its Subagents, as the updates left them.

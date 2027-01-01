@@ -121,7 +121,14 @@ fn live_changes() -> Vec<LiveChange> {
 fn server_messages() -> Vec<ServerMessage> {
     let id = Uuid::new_v4();
     let session_id = Uuid::new_v4();
-    let child = Session::default();
+    let root = Session::default();
+    let child = miso_core::test_support::child_with_outcome(
+        &root,
+        "general",
+        Some(miso_core::types::RunOutcome::Completed {
+            response: "done".into(),
+        }),
+    );
     let results = vec![
         ServerResult::Hello(HelloResult::ours(test_build_id())),
         ServerResult::Opened(Opened {
@@ -134,18 +141,19 @@ fn server_messages() -> Vec<ServerMessage> {
             session: Session::default(),
             live: live_changes(),
             context_breakdown: None,
-            children: vec![ChildSnapshot {
-                session_id: child.id(),
-                seq: 2,
-                session: child,
-                live: Vec::new(),
-                provider_pause: None,
-                context_breakdown: None,
-            }],
+            subagents: vec![ListedSubagent::of(&child).expect("a Subagent")],
             mcp: None,
             project_servers: None,
             sandbox: None,
             provider_pause: None,
+        })),
+        ServerResult::Subagent(Box::new(ChildSnapshot {
+            session_id: child.id(),
+            seq: 2,
+            session: child,
+            live: Vec::new(),
+            provider_pause: None,
+            context_breakdown: None,
         })),
         ServerResult::Snapshot(Box::new(Snapshot {
             sandbox: Some(SandboxStatus::On(SandboxBackend::Seatbelt)),

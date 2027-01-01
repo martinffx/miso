@@ -1,0 +1,37 @@
+# Decisions
+
+Decisions made while the plan was carried out. A resumed run reads this file before it selects tasks.
+
+## Run policy: cap on retries and review rounds
+
+- **Answer:** At most 2 review rounds per PR, counting rounds after the follow-up pass, and at most 2 retries of the same task, test or operation. Blocking findings from round 2 are fixed and tested without a third review. The PR body says so and lists anything still open. Work that is out of retries is marked blocked, and independent work continues.
+- **Why:** The user set the cap of 2 after approving the run. It replaces the uncapped policy in the authorization.
+- **Source:** The user, during batch 1 on `fix/resume-large-sessions`.
+
+## Run policy: watch subagents for loops
+
+- **Answer:** While a subagent runs, the coordinator checks the worktree about every 5 minutes: which files changed, when, and whether the diff moves forward. Two checks in a row with no change, or the same lines changed back and forth, count as a possible loop, unless a build or test run explains it. The coordinator then sends one message that names what is stuck and the next concrete step. If the next two checks show no progress, it stops the subagent, keeps the partial work and starts a fresh one with what was learned. That counts as a retry under the cap above. Read-only subagents leave no trace in the worktree, so they are asked for a status instead.
+- **Why:** The user asked for it. The coordinator cannot see a subagent's reasoning, so file progress is the available signal.
+- **Source:** The user, during batch 1 on `fix/resume-large-sessions`.
+
+## T1: its file list covers the client protocol and the Server, but every Client reads `Snapshot.children`
+
+- **Answer:** Keep the order T1, T2, T3, and widen T1's files. T1 replaces `Snapshot.children` with `subagents: Vec<ListedSubagent>` (a new wire name) and keeps `ChildSnapshot` as the `subagent` reply. A pure loader in `crates/daemon/client/src/follow/load.rs`, driven by a new `Client::attach`, requests every listed Subagent, so the UI, `miso acp` and `miso -p` still start with all readable Subagents loaded. It holds other messages in order until each request is answered, drops held updates of a Subagent once its reply arrives, and logs and skips a refused load. T2 takes the UI off the loader, then T3 deletes it.
+- **Why:** The workspace must compile and pass at each commit. `Client::call` drops unrelated messages (`client.rs:363`), so it cannot load during an attach. Loading late would make `miso -p` treat old items as new (`activity.rs:26`).
+- **Source:** `fix/resume-large-sessions`, batch 1, before T1.
+
+## T1: what the `subagent` request does around a Subagent's end and next Assignment
+
+- **Answer:** `subagent { session_id: <root>, subagent_id }` answers with one `ChildSnapshot`. Errors reuse existing variants: `InvalidRequest` before `hello`; `NotLive` when the root is not the followed one or its follow has sent `Lagged` or `Closed`; `NotFound`; `Corrupt`; and `Io`, also for a reply over the line limit.
+  - A Subagent listed as running sends nothing until it is requested. One announced by `ChildStarted` after the attach is still joined automatically. This also meets T2's "when it is announced": the Client marks it loading and the join fills it.
+  - The Server handles the request inline with the follow. It takes the Snapshot and the subscription under one lock, or reads the log when no feed exists. A new follow replaces any earlier one for that Subagent, steps and queued messages of the old one are dropped, and the reply is written before later updates. A failed request leaves the existing follow as it was. A reply over the limit ends that Subagent's follow only.
+  - `ChildEnded(n)` is held only while the follow is on Assignment n or earlier. Otherwise it is sent at once. Today it waits for Assignment n+1 to end, which parks the root's updates.
+  - The UI ignores an end that is older than its copy's Assignment, and settles a copy whose log is unsettled when the root has ended it.
+- **Why:** `FeedHandle::attach` subscribes and copies under one lock (`live_session/attach.rs:157`). The unconditional hold is at `follow.rs:194`. Deltas share a line's sequence, so only a takeover prevents duplicates.
+- **Source:** `fix/resume-large-sessions`, batch 1, before T1.
+
+## T1: fields of a listed Subagent
+
+- **Answer:** `ListedSubagent { session_id, definition, label, color, assignment_number, state }`, where `state` is `Running { usage }` (the open Assignment only) or `Ended { outcome }`. `assignment_number` is an addition that the `ChildEnded` rule needs. The list comes from the same root Snapshot as the reply: live copies first, then Subagents known only from the root's `DelegatedResult`s, such as one whose log is unreadable. A Subagent that is both unreadable and unrecorded is left out with a warning, as today.
+- **Why:** `ResultAttribution` holds every field of an ended Subagent (`delegation.rs:407`), and `usage_with_running_subagents` already uses this usage rule (`session_deciders.rs:96`).
+- **Source:** `fix/resume-large-sessions`, batch 1, before T1.

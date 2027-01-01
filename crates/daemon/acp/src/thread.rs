@@ -267,6 +267,8 @@ pub(super) struct Owner {
     /// How to connect to the Daemon again.
     reach: Reach,
     recovery: Recovery,
+    /// A re-attach's Snapshot, awaiting the Sessions of the Subagents it listed.
+    loading: Option<recover::Loading>,
     inputs: mpsc::UnboundedReceiver<Input>,
     follow: Follow,
     sent: Sent,
@@ -317,6 +319,7 @@ impl Owner {
             outbox,
             reach,
             recovery: Recovery::Following,
+            loading: None,
             inputs,
             follow: Follow::new(replicas),
             sent,
@@ -412,6 +415,37 @@ impl Owner {
     }
 
     async fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
+        let mut queue = std::collections::VecDeque::from([inbound]);
+        while let Some(inbound) = queue.pop_front() {
+            // A re-attach's load takes every message while it waits for the Subagents it asked for.
+            if let Some(mut loading) = self.loading.take() {
+                match loading.load.receive(inbound) {
+                    None => {
+                        self.loading = Some(loading);
+                        continue;
+                    }
+                    Some(loaded) => {
+                        // The messages held meanwhile are read again in order, ahead of any tail.
+                        let held = self.loaded(loading, loaded)?;
+                        queue.extend(held);
+                    }
+                }
+            } else {
+                self.dispatch(inbound).await?;
+            }
+            // A refused Cancel waits for the lines that moved its turn, which may come after the
+            // refusal.
+            let again = RequestId::new_v4();
+            if let Some(turn_id) = self.follow.retry(again) {
+                self.send_cancel(again, turn_id);
+            }
+            self.answer()?;
+        }
+        Ok(())
+    }
+
+    /// Applies one message from the Daemon.
+    async fn dispatch(&mut self, inbound: Inbound) -> Result<(), Stop> {
         match inbound {
             // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
@@ -421,6 +455,7 @@ impl Owner {
             }
             Inbound::Message(ServerMessage::Result { id, result }) if self.recovering(id) => {
                 self.recovered(result)?;
+                self.send_updates()?;
             }
             Inbound::Message(ServerMessage::Result {
                 id,
@@ -452,12 +487,7 @@ impl Owner {
                 self.reconnect().await?;
             }
         }
-        // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
-        let again = RequestId::new_v4();
-        if let Some(turn_id) = self.follow.retry(again) {
-            self.send_cancel(again, turn_id);
-        }
-        self.answer()
+        Ok(())
     }
 
     /// An update of the feed of Session `session_id`: the root's, or a Subagent's.

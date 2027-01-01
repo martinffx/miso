@@ -16,7 +16,7 @@ use std::thread;
 
 use miso_client::{
     AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Replicas, RequestParams,
-    Seated, ServerResult, Target,
+    Seated, Target,
 };
 use miso_core::command::registry::{RecognizedSlash, recognize};
 use miso_core::input_limits::{MAX_PIPED_TEXT_BYTES, input_fits};
@@ -218,7 +218,11 @@ fn answer(
 /// Turns Yolo Mode on for the Session, which saves it, and takes a Snapshot that has it.
 fn turn_yolo_on(seated: &mut Seated) -> Result<(), Box<dyn Error>> {
     // The run refuses a busy Session, so the work in it must not be let loose first.
-    if Follow::new(Replicas::new((*seated.snapshot).clone())).is_busy() {
+    let mut replicas = Replicas::new((*seated.snapshot).clone());
+    for child in seated.subagents.clone() {
+        replicas.load(child);
+    }
+    if Follow::new(replicas).is_busy() {
         return Ok(());
     }
     let session_id = seated.opened.session_id;
@@ -227,15 +231,16 @@ fn turn_yolo_on(seated: &mut Seated) -> Result<(), Box<dyn Error>> {
     seated
         .client
         .call(ClientCall::Request(RequestParams { session_id, action }))?;
-    let attach = ClientCall::Attach(AttachParams {
+    let attach = AttachParams {
         plan_reviews: false,
         session_id,
-    });
-    match seated.client.call(attach)? {
-        ServerResult::Snapshot(snapshot) if snapshot.session.yolo() => {
-            seated.snapshot = snapshot;
-            Ok(())
-        }
-        _ => Err("could not turn yolo on for the session".into()),
+    };
+    let attached = seated.client.attach(attach)?;
+    if attached.snapshot.session.yolo() {
+        seated.snapshot = attached.snapshot;
+        seated.subagents = attached.subagents;
+        Ok(())
+    } else {
+        Err("could not turn yolo on for the session".into())
     }
 }

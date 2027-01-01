@@ -8,10 +8,10 @@
 //! B15), except its current Provider Pause and Context Breakdown.
 
 use super::{Recovery, Remote};
-use miso_client::{ChildSnapshot, Update};
+use miso_client::{ChildSnapshot, ListedState, ListedSubagent, Update};
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::event::{ApplyError, SessionDraft};
-use miso_core::types::{ContextBreakdown, LiveChange, RunOutcome, Session};
+use miso_core::types::{ContextBreakdown, DelegationMetadata, LiveChange, RunOutcome, Session};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -32,39 +32,105 @@ impl Cursor {
     }
 }
 
-/// Lists every child of a Snapshot in `session`, and returns the children to follow. A child
-/// that is not a delegated Session of its own id is skipped, as the children slice would drop it.
-pub(super) fn install(session: &mut Session, children: Vec<ChildSnapshot>) -> Followed {
+/// Lists the Subagents of an attach in `session`, and returns the children to follow. Each loaded
+/// Session is that Subagent's own copy, asked for with `subagent`; the list names each one, and a
+/// Subagent the root has already ended whose own log has not settled is settled with the root's
+/// outcome, so the copy shows how it ended. A Subagent the list names that the attach loaded no
+/// Session for keeps the copy the store already held: a store that cannot ask keeps it, and one
+/// that can has it replaced by the reply. A copy that is not a delegated Session of its own id is
+/// skipped, as the children slice would drop it.
+pub(super) fn install(
+    session: &mut Session,
+    held: Vec<Session>,
+    listed: &[ListedSubagent],
+    loaded: Vec<ChildSnapshot>,
+) -> Followed {
+    let carried: Vec<Uuid> = loaded.iter().map(|child| child.session_id).collect();
     let mut followed = Followed::new();
-    for ChildSnapshot {
+    for copy in held {
+        let id = copy.id();
+        if listed.iter().any(|entry| entry.session_id == id) && !carried.contains(&id) {
+            session.live_mut().put_child(copy);
+            followed.insert(id, Cursor::Following(0));
+        }
+    }
+    for child in loaded {
+        if let Some((id, cursor)) = install_one(session, listed, child) {
+            followed.insert(id, cursor);
+        }
+    }
+    followed
+}
+
+/// Lists one Subagent's Session in `session`, as `install` does.
+pub(super) fn install_one(
+    session: &mut Session,
+    listed: &[ListedSubagent],
+    child: ChildSnapshot,
+) -> Option<(Uuid, Cursor)> {
+    let ChildSnapshot {
         session_id,
         seq,
         session: mut child,
         live,
         provider_pause,
         context_breakdown,
-    } in children
-    {
-        for change in &live {
-            child = child.apply_live(change);
-        }
-        child = child.apply_live(&LiveChange::ProviderPause(provider_pause));
-        child.live_mut().set_context_breakdown(context_breakdown);
-        if child.id() != session_id || child.delegation().is_none() {
-            tracing::warn!(%session_id, "a snapshot listed a child that is not a delegated session");
-            continue;
-        }
-        session.live_mut().put_child(child);
-        followed.insert(session_id, Cursor::Following(seq));
+    } = child;
+    for change in &live {
+        child = child.apply_live(change);
     }
-    followed
+    child = child.apply_live(&LiveChange::ProviderPause(provider_pause));
+    child.live_mut().set_context_breakdown(context_breakdown);
+    if child.id() != session_id || child.delegation().is_none() {
+        tracing::warn!(%session_id, "a snapshot listed a child that is not a delegated session");
+        return None;
+    }
+    let child = settled_by_root(child, listed);
+    session.live_mut().put_child(child);
+    Some((session_id, Cursor::Following(seq)))
+}
+
+/// `child` with the root's outcome for its Assignment, when the root has ended an Assignment the
+/// copy's own log still holds open. A copy that settled in its own log keeps its outcome.
+fn settled_by_root(child: Session, listed: &[ListedSubagent]) -> Session {
+    let Some(delegation) = child.delegation() else {
+        return child;
+    };
+    if delegation.is_settled() {
+        return child;
+    }
+    let ended =
+        listed.iter().find_map(
+            |entry| match (&entry.state, entry.session_id == child.id()) {
+                (ListedState::Ended { outcome }, true)
+                    if entry.assignment_number == delegation.assignment_number() =>
+                {
+                    Some(outcome.clone())
+                }
+                _ => None,
+            },
+        );
+    let Some(outcome) = ended else {
+        return child;
+    };
+    let mut draft = SessionDraft::new(child);
+    draft.apply_certain_decider(|session| {
+        session
+            .settle_delegation(outcome)
+            .expect("an open Assignment settles")
+    });
+    draft.into_parts().0
 }
 
 impl Remote {
     /// The root announced or ended a child.
     pub(super) fn root_announced(&mut self, change: &LiveChange) {
         match change {
-            LiveChange::ChildStarted { session_id, .. } => {
+            LiveChange::ChildStarted {
+                session_id,
+                delegation,
+            } => {
+                self.list_as_running(*session_id, delegation);
                 // Catch-up starts from Created. Replaying old usage would clear live details.
                 let seq = self.children.get(session_id).map_or(0, Cursor::seq);
                 self.children.insert(*session_id, Cursor::Following(seq));
@@ -73,7 +139,11 @@ impl Remote {
                 session_id,
                 outcome,
                 context_breakdown,
-            } => self.settle_child(*session_id, outcome, context_breakdown.as_ref()),
+            } => {
+                let report = context_breakdown.as_ref();
+                let ended = self.list_as_ended(*session_id, outcome, report.map(|r| r.0));
+                self.settle_child(*session_id, outcome, ended, report);
+            }
             LiveChange::Mode(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
@@ -84,6 +154,52 @@ impl Remote {
             | LiveChange::Mcp(_)
             | LiveChange::ProjectServers(_) => {}
         }
+    }
+
+    /// Lists Subagent `id` as running the Assignment `delegation` opened.
+    fn list_as_running(&mut self, id: Uuid, delegation: &DelegationMetadata) {
+        let entry = ListedSubagent {
+            session_id: id,
+            definition: delegation.definition.clone(),
+            label: delegation.label.clone(),
+            color: delegation.color,
+            assignment_number: delegation.assignment_number(),
+            state: ListedState::Running {
+                usage: Default::default(),
+            },
+        };
+        match self
+            .listed
+            .iter_mut()
+            .find(|listed| listed.session_id == id)
+        {
+            Some(listed) => *listed = entry,
+            None => self.listed.push(entry),
+        }
+    }
+
+    /// Records the root's end of Subagent `id` in the list, for a Session that arrives after it,
+    /// and returns the Assignment that ended: the one its report names, else the one listed.
+    fn list_as_ended(
+        &mut self,
+        id: Uuid,
+        outcome: &RunOutcome,
+        report: Option<u32>,
+    ) -> Option<u32> {
+        let Some(listed) = self
+            .listed
+            .iter_mut()
+            .find(|listed| listed.session_id == id)
+        else {
+            return report;
+        };
+        let number = report.unwrap_or(listed.assignment_number);
+        if number == listed.assignment_number {
+            listed.state = ListedState::Ended {
+                outcome: outcome.clone(),
+            };
+        }
+        Some(number)
     }
 
     /// An update of the feed of Session `id`, which is not the root's: a child's if one was
@@ -139,23 +255,24 @@ impl Remote {
         Ok(())
     }
 
-    /// Settles the listed copy of child `id` with `outcome`. A child that already settled in its
+    /// Settles the listed copy of child `id` with `outcome`, which ended Assignment `ended`. A child that already settled in its
     /// own log keeps its outcome, and a child that was never listed has nothing to settle.
     fn settle_child(
         &mut self,
         id: Uuid,
         outcome: &RunOutcome,
+        ended: Option<u32>,
         report: Option<&(u32, Arc<ContextBreakdown>)>,
     ) {
         let child = self.child(id).cloned();
         // A snapshot can be ahead of the end. A failed write can leave the log behind it.
-        if let Some((number, _)) = report
+        if let Some(number) = ended
             && let Some(folded) = child.as_ref().and_then(Session::delegation)
         {
-            if folded.assignment_number() > *number {
+            if folded.assignment_number() > number {
                 return;
             }
-            if folded.assignment_number() < *number {
+            if report.is_some() && folded.assignment_number() < number {
                 self.retire_child(id);
                 return;
             }

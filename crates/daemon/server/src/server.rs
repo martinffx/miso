@@ -55,7 +55,7 @@ use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
-    ServerResult, SessionsParams, Update, Writer,
+    ServerResult, SessionsParams, SubagentParams, Update, Writer,
 };
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
 use miso_core::git_snapshot;
@@ -204,16 +204,24 @@ impl<'a> Serving<'a> {
             Err(SendError::Io(error)) => return Err(error),
             Err(SendError::TooLong) => {}
         }
-        // Updates, and the Snapshot that starts them, are only of the open root.
-        if matches!(
-            message,
+        match &message {
+            // Updates, and the Snapshot that starts them, are only of the open root.
             ServerMessage::SessionUpdate { .. }
-                | ServerMessage::Result {
-                    result: ServerResult::Snapshot(_),
-                    ..
+            | ServerMessage::Result {
+                result: ServerResult::Snapshot(_),
+                ..
+            } => self.follow = None,
+            // A Subagent whose answer cannot be sent is no longer followed; the root's follow
+            // goes on.
+            ServerMessage::Result {
+                result: ServerResult::Subagent(snapshot),
+                ..
+            } => {
+                if let Some(follow) = self.follow.as_mut() {
+                    follow.child_done(snapshot.session_id);
                 }
-        ) {
-            self.follow = None;
+            }
+            _ => {}
         }
         let root = match &self.stage {
             Stage::Open(attached) => Some(attached.session_id()),
@@ -232,6 +240,7 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).boxed().await,
             ClientCall::Attach(params) => self.attach(params).await,
+            ClientCall::Subagent(params) => self.subagent(params).await,
             ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
@@ -323,6 +332,24 @@ impl<'a> Serving<'a> {
         }
         self.follow = Some(follow);
         Ok(result)
+    }
+
+    /// Answers `subagent`: one Subagent of the open root, in a message of its own. A Subagent
+    /// listed as running is followed from now on; one that has finished is read from its log.
+    /// Handled inline with the follow, so no update the follow had ready goes out before the
+    /// answer, and any the Client's request takes over is sent after it.
+    async fn subagent(&mut self, params: SubagentParams) -> Result<ServerResult, RpcError> {
+        let attached = match &self.stage {
+            Stage::Open(attached) if attached.session_id() == params.session_id => attached,
+            Stage::Fresh => return Err(hello_first()),
+            Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
+        };
+        let Some(follow) = self.follow.as_mut().filter(|follow| !follow.stopped()) else {
+            return Err(RpcError::Server(ServerError::NotLive));
+        };
+        let copy = attached.feed().child_copy(params.subagent_id);
+        let snapshot = follow.subagent(params.subagent_id, copy.as_ref()).await?;
+        Ok(ServerResult::Subagent(Box::new(snapshot)))
     }
 
     /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,

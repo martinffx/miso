@@ -47,7 +47,7 @@ fn started(
         session,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -58,7 +58,11 @@ fn started(
             screen_height: Some(24),
             ..Default::default()
         });
-    opts.agent = AgentStore::remote(Box::new(FakeConnection::default()), open, snapshot);
+    opts.agent = AgentStore::remote(
+        Box::new(FakeConnection::default()),
+        open,
+        miso_client::Attached::of(snapshot),
+    );
     opts.selection_metadata.sandbox = sandbox;
     opts.selection_metadata.workspace_root = PathBuf::from(root);
     opts.selection_metadata.home = Some(PathBuf::from(HOME));

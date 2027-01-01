@@ -19,8 +19,8 @@ use miso_client::Launcher;
 use miso_client::Target;
 use miso_client::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming,
-    OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult,
-    SessionEntry, Snapshot, Update,
+    ListedSubagent, OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage,
+    ServerResult, SessionEntry, Snapshot, Update,
 };
 use miso_core::config::ProviderId;
 use miso_core::credentials::CredentialStatus;
@@ -303,12 +303,16 @@ impl Conn {
                     })),
                 },
                 ClientCall::Attach(_) => {
+                    let listed = children
+                        .iter()
+                        .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
+                        .collect();
                     let snapshot = Snapshot {
                         seq: 0,
                         session: conn.session.clone(),
                         live: held(&state.live).clone(),
                         context_breakdown: None,
-                        children,
+                        subagents: listed,
                         mcp: None,
                         project_servers: None,
                         sandbox: None,
@@ -318,6 +322,27 @@ impl Conn {
                         id,
                         ServerResult::Snapshot(Box::new(snapshot)),
                     ));
+                    // The Client asks for each Subagent the list names, in turn.
+                    for child in std::mem::take(&mut children) {
+                        let mut line = String::new();
+                        if conn.lines.read_line(&mut line).unwrap_or(0) == 0 {
+                            return None;
+                        }
+                        let ask = ClientMessage::parse(&line)
+                            .unwrap_or_else(|fault| panic!("{fault}: {line}"));
+                        let ClientCall::Subagent(params) = &ask.call else {
+                            panic!(
+                                "the Client asks for the Subagent it was listed: {:?}",
+                                ask.call
+                            );
+                        };
+                        assert_eq!(params.session_id, conn.session.id());
+                        assert_eq!(params.subagent_id, child.session_id);
+                        conn.send(&ServerMessage::ok(
+                            ask.id,
+                            ServerResult::Subagent(Box::new(child)),
+                        ));
+                    }
                     return Some(conn);
                 }
                 _ => Err(RpcError::MethodNotFound("not scripted".into())),
@@ -410,6 +435,41 @@ impl Conn {
         self.config_reads.load(Ordering::SeqCst)
     }
 
+    /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`,
+    /// then each `subagent` call the Client sends for a Subagent the Snapshot listed, with its
+    /// Session from `loaded`. A listed Subagent with no Session in `loaded` is refused `NotFound`.
+    pub(crate) fn serve_attach_loaded(&mut self, snapshot: Snapshot, loaded: Vec<ChildSnapshot>) {
+        let listed: Vec<Uuid> = snapshot
+            .subagents
+            .iter()
+            .map(|listed| listed.session_id)
+            .collect();
+        self.serve_attach(snapshot);
+        for subagent_id in listed {
+            let call = self.next_call();
+            let ClientCall::Subagent(params) = call.call else {
+                panic!(
+                    "the Client asks for the Subagent it was listed: {:?}",
+                    call.call
+                );
+            };
+            assert_eq!(params.session_id, self.session.id());
+            assert_eq!(params.subagent_id, subagent_id);
+            match loaded.iter().find(|child| child.session_id == subagent_id) {
+                Some(child) => self.send(&ServerMessage::ok(
+                    call.id,
+                    ServerResult::Subagent(Box::new(child.clone())),
+                )),
+                None => self.refuse(
+                    call.id,
+                    RpcError::Server(ServerError::NotFound {
+                        message: "no log for the Subagent".into(),
+                    }),
+                ),
+            }
+        }
+    }
+
     /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`.
     pub(crate) fn serve_attach(&mut self, snapshot: Snapshot) {
         let ClientMessage { id, call } = self.next_call();
@@ -466,7 +526,7 @@ impl Conn {
             session: self.session.clone(),
             live: self.live.clone(),
             context_breakdown: None,
-            children: Vec::new(),
+            subagents: Vec::new(),
             mcp: None,
             project_servers: None,
             sandbox: None,
