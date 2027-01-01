@@ -22,7 +22,9 @@ pub(crate) fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
             .iter()
             .filter_map(|item| match &**item {
                 miso_core::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
-                miso_core::types::Item::Response(_) | miso_core::types::Item::Tool(_) => None,
+                miso_core::types::Item::External(_)
+                | miso_core::types::Item::Response(_)
+                | miso_core::types::Item::Tool(_) => None,
             })
             .collect()
     })
@@ -34,7 +36,9 @@ pub(crate) fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str>
         .iter()
         .find_map(|item| match &**item {
             miso_core::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
-            miso_core::types::Item::Response(_) | miso_core::types::Item::Tool(_) => None,
+            miso_core::types::Item::External(_)
+            | miso_core::types::Item::Response(_)
+            | miso_core::types::Item::Tool(_) => None,
         })
 }
 
@@ -54,9 +58,9 @@ pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso_core::types::ToolIte
                 .iter()
                 .filter_map(|item| match &**item {
                     miso_core::types::Item::Tool(tool) => Some(tool),
-                    miso_core::types::Item::Response(_) | miso_core::types::Item::Reasoning(_) => {
-                        None
-                    }
+                    miso_core::types::Item::External(_)
+                    | miso_core::types::Item::Response(_)
+                    | miso_core::types::Item::Reasoning(_) => None,
                 })
                 .collect()
         })

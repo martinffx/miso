@@ -7,9 +7,8 @@
 //! validated once per batch, a Live Delta streams, a Live Change applies to the live state. A
 //! copy that cannot follow (`Lagged`, a line that does not fold) attaches again for a Snapshot,
 //! and a root that stopped, or a turnless root with no log that took a change no line carries
-//! (`Closed`), is opened and attached again. When the connection drops the
-//! store connects again once and takes the Snapshot it answers; the requests that were waiting
-//! are failed, not sent again, and when it cannot connect the store is lost.
+//! (`Closed`), is opened and attached again. A dropped or stopped connection is handled in
+//! `connection.rs`, and what it brings back in `reconnect.rs`.
 //!
 //! The store shows only the Pending Restorations it is entitled to: those its own Cancel reply
 //! names, those of a file-reference rejection of its own submission, and those that were
@@ -42,12 +41,21 @@ use miso_core::session_log::stored_model;
 use miso_core::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
 use miso_core::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
 use std::collections::{HashMap, HashSet};
-use std::io;
 use std::sync::Arc;
 use uuid::Uuid;
 
 mod assembly;
 mod children;
+/// Where the connection to the Daemon stands, and how it comes back.
+mod connection;
+mod reconnect;
+mod self_update;
+pub use connection::{
+    ConnectionState, DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, DAEMON_STOPPED_TAKING, SUBAGENT_GONE,
+};
+pub use miso_client::{SelfUpdateParams, SelfUpdateStatus, ShownSettings};
+pub use reconnect::{Reached, Reconnected};
+pub use self_update::{Heard, SelfUpdate};
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 mod find;
@@ -57,12 +65,6 @@ mod subagents;
 #[cfg(test)]
 mod tests;
 pub(crate) use subagents::{Fetch, Subagent};
-
-/// Where the connection to the Daemon stands, and how it comes back.
-mod connection;
-pub use connection::{
-    ConnectionState, DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, DAEMON_STOPPED_TAKING, SUBAGENT_GONE,
-};
 
 /// Why a write to the Daemon did not go out.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,12 +96,12 @@ pub trait DaemonConnection: Send {
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
     /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
-    /// answering the root, which lists its Subagents, with the Daemon's build version. The
-    /// connection is the new one from then on.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)>;
-    /// Connects on a wake, as `reconnect` does, for a Daemon the user stopped: a failure leaves
-    /// the Client running, free to try again, and ends nothing.
-    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)>;
+    /// which answers the root with its Subagents listed. Once attached, the connection is the new
+    /// one from then on. A failure is the end of the Client, unless it relaunches.
+    fn reconnect(&self, open: &OpenParams) -> Reconnected;
+    /// As `reconnect`, for a Daemon the user stopped: a failure ends nothing, and the Client is
+    /// free to try again.
+    fn wake(&self, open: &OpenParams) -> Reconnected;
 }
 
 /// The Client-visible result of a successful `/reload`: the root's fresh catalogs and the
@@ -144,6 +146,17 @@ enum Git {
     Answered(Option<GitSnapshot>),
 }
 
+/// What became of the latest prompt sent.
+#[derive(Clone, Copy)]
+enum LastPrompt {
+    /// None was sent, or a drop found it answered.
+    Settled,
+    /// Sent, as this request.
+    Asked(RequestId),
+    /// A drop lost its reply, and none was sent since.
+    InDoubt,
+}
+
 pub(super) struct Remote {
     /// The Client's link to the Daemon: what a call is written to and what has arrived.
     daemon: Box<dyn DaemonConnection>,
@@ -186,6 +199,11 @@ pub(super) struct Remote {
     appeared: Vec<TurnId>,
     /// The Composer submissions this store sent.
     submissions: HashSet<SubmissionId>,
+    last_prompt: LastPrompt,
+    /// What the last reconnect or wake reached, waiting for the Runtime to take it.
+    reached: Option<Reached>,
+    /// The Mode and Model shown before a drop or a stop, until the root shows them again.
+    shown: ShownSettings,
     /// Where the connection to the Daemon stands.
     connection: ConnectionState,
     /// Why the store refused what the user last asked for, or why a wake or a woken write failed:
@@ -200,6 +218,7 @@ pub(super) struct Remote {
     reloaded: Option<Reloaded>,
     /// The root's Sandbox as the latest Snapshot told it, waiting for the next frame.
     sandbox: Option<SandboxStatus>,
+    self_update: self_update::SelfUpdates,
 }
 
 impl std::fmt::Debug for Remote {
@@ -236,12 +255,16 @@ impl Remote {
             entitled: HashSet::new(),
             appeared: Vec::new(),
             submissions: HashSet::new(),
+            last_prompt: LastPrompt::Settled,
+            reached: None,
+            shown: ShownSettings::default(),
             connection: ConnectionState::Connected,
             refusal: None,
             notice: None,
             reloading: None,
             reloaded: None,
             sandbox: None,
+            self_update: Default::default(),
         };
         remote.fold_snapshot(snapshot);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
@@ -291,29 +314,31 @@ impl Remote {
         if !self.connection.reaches_daemon() {
             return Some(Unanswered::Unreachable);
         }
-        if let Action::SubmitComposer { submission_id, .. }
+        self.shown.overridden_by(&action);
+        let is_prompt = if let Action::SubmitComposer { submission_id, .. }
         | Action::SubmitPiped { submission_id, .. }
         | Action::SubmitShell { submission_id, .. } = &action
         {
             self.submissions.insert(*submission_id);
-        }
+            true
+        } else {
+            false
+        };
         if matches!(action, Action::SetYolo(true)) {
             self.yolo_asked = Some(request_id);
         }
         let call = ClientCall::Request(RequestParams { session_id, action });
         match self.write(request_id, call) {
-            Ok(()) => {
-                self.refusal = None;
-                self.replies.insert(request_id, reply);
-                None
-            }
-            Err(Unwritten::Unreachable) => Some(Unanswered::Unreachable),
-            Err(Unwritten::Refused(reason)) => Some(Unanswered::Refused(reason)),
-            Err(Unwritten::Dropped) => {
-                self.replies.insert(request_id, reply);
-                None
-            }
+            Ok(()) => self.refusal = None,
+            Err(Unwritten::Dropped) => {}
+            Err(Unwritten::Unreachable) => return Some(Unanswered::Unreachable),
+            Err(Unwritten::Refused(reason)) => return Some(Unanswered::Refused(reason)),
         }
+        if is_prompt {
+            self.last_prompt = LastPrompt::Asked(request_id);
+        }
+        self.replies.insert(request_id, reply);
+        None
     }
 
     /// Asks the Daemon for the files of the root, in place of any search before it. The Daemon
@@ -460,6 +485,7 @@ impl Remote {
             }
             self.handle(inbound);
         }
+        self.shown.shown_by(self.replica.session());
         // `visible` builds a new Session when it hides a restoration, so a batch that changed
         // nothing keeps what was published (ADR-0012: no-ops publish nothing).
         if self.entitled.len() != entitled || !self.session().same(&copy) {
@@ -508,6 +534,7 @@ impl Remote {
             // The user asked the Daemon to stop (`miso stop`): stay disconnected, keeping the
             // Session and drafts, until the user next sends something.
             ServerMessage::DaemonStopped => self.stop(),
+            ServerMessage::SelfUpdateStatus(status) => self.self_update_told(status),
         }
     }
 
@@ -550,6 +577,7 @@ impl Remote {
             ServerResult::Found(found) => {
                 self.find_answered(id, Some(found));
             }
+            ServerResult::SelfUpdate(status) => self.self_update_answered(id, status),
         }
     }
 
@@ -575,6 +603,8 @@ impl Remote {
                     session_id: Some(new),
                 } => {
                     self.root = *new;
+                    // What was still to be restored is the last Session's.
+                    self.shown = ShownSettings::default();
                     self.attach();
                 }
                 Outcome::NewSession { session_id: None }
@@ -619,6 +649,7 @@ impl Remote {
             // The search ends with nothing found, as a scan that finds nothing does.
             tracing::warn!(%error, "the daemon refused a file search");
             self.files = Files::Found(Vec::new());
+        } else if self.self_update_refused(id, error) {
         } else if let Some(sender) = self.replies.remove(&id) {
             tracing::warn!(%error, "the daemon refused a request");
             self.yolo_refused(id);

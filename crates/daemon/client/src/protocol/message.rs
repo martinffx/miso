@@ -37,6 +37,7 @@ const UPDATE_METHOD: &str = "session/update";
 /// The notice the Daemon sends every connected Client before it stops, when the user asked it to
 /// (`miso stop`): those Clients wait for the user to send something before they connect again.
 const STOPPED_METHOD: &str = "daemon/stopped";
+const STATUS_METHOD: &str = "update/status";
 
 // ---- Client to daemon ----
 
@@ -45,7 +46,14 @@ const STOPPED_METHOD: &str = "daemon/stopped";
 pub enum OpenStart {
     New,
     Continue,
-    Resume { id: Uuid },
+    Resume {
+        id: Uuid,
+    },
+    /// Reopens a Session that may have no log: resumes the one under `id` if there is one, and
+    /// else makes an empty Session with that id. A Daemon that predates it refuses the call.
+    Empty {
+        id: Uuid,
+    },
 }
 
 /// The versions a peer says it is: its own, and the oldest it supports. For information: `hello`
@@ -131,6 +139,18 @@ pub struct ReloadParams {
     pub session_id: Uuid,
 }
 
+/// What `update` asks of the Daemon's Self-Update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum SelfUpdateParams {
+    /// Looks for a newer release now, whatever the setting.
+    Check,
+    /// Installs the available release.
+    Install,
+    /// Stops announcing this version.
+    Skip { version: Version },
+}
+
 /// The method and its params; the serde names are the JSON-RPC method names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "lowercase")]
@@ -146,12 +166,14 @@ pub enum ClientCall {
     Shutdown(ShutdownParams),
     Sessions(SessionsParams),
     Reload(ReloadParams),
+    #[serde(rename = "update")]
+    SelfUpdate(SelfUpdateParams),
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 11] = [
+    const METHODS: [&'static str; 12] = [
         "hello", "open", "attach", "turns", "find", "request", "files", "git", "shutdown",
-        "sessions", "reload",
+        "sessions", "reload", "update",
     ];
 }
 
@@ -460,6 +482,28 @@ fn parse_session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Se
     Session::try_from(raw).map_err(serde::de::Error::custom)
 }
 
+/// Where the Daemon's Self-Update stands: the `update/status` notification, and the answer to
+/// `update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum SelfUpdateStatus {
+    Current,
+    Available {
+        version: Version,
+    },
+    Installing {
+        version: Version,
+    },
+    Installed {
+        version: Version,
+    },
+    /// The install of this version failed, for this reason.
+    Failed {
+        version: Version,
+        reason: String,
+    },
+}
+
 /// What a request answers with. Self-describing, so a response parses without knowing which
 /// request it answers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,6 +535,8 @@ pub enum ServerResult {
     Sessions(Vec<SessionEntry>),
     /// The answer to `reload`: the open root's freshly read catalogs.
     Reloaded(Box<Catalogs>),
+    /// The answer to `update`: where the Self-Update then stands.
+    SelfUpdate(SelfUpdateStatus),
 }
 
 /// What `session/update` announces about one attached Session.
@@ -530,6 +576,9 @@ pub enum ServerMessage {
     /// (`miso stop`). It belongs to the connection, not to a Session, so it is no `Update`: a
     /// Client waits for the user to send something before connecting again.
     DaemonStopped,
+    /// The `update/status` notification, after a connection's first `attach` and on each change.
+    /// Like `DaemonStopped` it belongs to the connection. A Client that predates it ignores it.
+    SelfUpdateStatus(SelfUpdateStatus),
 }
 
 impl ServerMessage {
@@ -583,6 +632,11 @@ impl Serialize for ServerMessage {
                 method: &'static str,
                 params: UpdateParamsRef<'a>,
             },
+            Status {
+                jsonrpc: &'static str,
+                method: &'static str,
+                params: &'a SelfUpdateStatus,
+            },
             Notice {
                 jsonrpc: &'static str,
                 method: &'static str,
@@ -612,6 +666,11 @@ impl Serialize for ServerMessage {
                 jsonrpc: JSONRPC,
                 method: STOPPED_METHOD,
                 params: NoParams {},
+            },
+            Self::SelfUpdateStatus(status) => Wire::Status {
+                jsonrpc: JSONRPC,
+                method: STATUS_METHOD,
+                params: status,
             },
         }
         .serialize(serializer)
@@ -658,14 +717,19 @@ impl Incoming for ServerMessage {
                 if method == STOPPED_METHOD {
                     return Ok(Self::DaemonStopped);
                 }
+                let params = params.map_or("null", RawValue::get);
+                let bad_params = |error: serde_json::Error| {
+                    Fault::new(named, RpcError::InvalidParams(error.to_string()))
+                };
+                if method == STATUS_METHOD {
+                    let status = serde_json::from_str(params).map_err(bad_params)?;
+                    return Ok(Self::SelfUpdateStatus(status));
+                }
                 if method != UPDATE_METHOD {
                     return Err(Fault::new(named, RpcError::MethodNotFound(method)));
                 }
-                let params = params.map_or("null", RawValue::get);
                 let UpdateParams { session_id, update } =
-                    serde_json::from_str(params).map_err(|error| {
-                        Fault::new(named, RpcError::InvalidParams(error.to_string()))
-                    })?;
+                    serde_json::from_str(params).map_err(bad_params)?;
                 Ok(Self::SessionUpdate { session_id, update })
             }
             RawServerMessage {

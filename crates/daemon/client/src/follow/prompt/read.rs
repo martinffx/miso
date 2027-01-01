@@ -91,6 +91,14 @@ pub(super) fn stopped_between(before: &Session, after: &Session) -> Option<TurnI
     .then_some(id)
 }
 
+/// The last Assistant Turn of `root` that the user's stop interrupted.
+pub(super) fn last_user_stop(root: &Session) -> Option<TurnId> {
+    root.turns().iter().rev().find_map(|turn| {
+        let cause = turn.as_assistant()?.interrupt_cause();
+        (cause == Some(InterruptCause::UserStop)).then(|| turn.id())
+    })
+}
+
 /// The id of the last Assistant Turn of `root`; nil when it has none.
 pub(super) fn last_assistant_id(root: &Session) -> TurnId {
     last_assistant(root).map_or(TurnId::nil(), |(id, _)| id)
@@ -155,7 +163,9 @@ pub(super) fn settled(
                     {
                         return false;
                     }
-                    ResultDeliveryState::Pending | ResultDeliveryState::Accepted => {}
+                    ResultDeliveryState::Pending
+                    | ResultDeliveryState::Accepted
+                    | ResultDeliveryState::Interrupted => {}
                 }
             }
             Turn::DelegatedMessage(_) | Turn::Summary(_) => {}

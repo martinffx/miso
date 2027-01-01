@@ -106,3 +106,34 @@ async fn a_new_find_cancels_the_running_one_and_others_are_answered_meanwhile() 
     client.leave().await;
     f.settle().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acp_main_is_searched_while_its_external_prompt_runs() {
+    let f = super::acp::delegating_main().await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let main = f.probe(id).await;
+    client.submit(id, "busy").await;
+    let store = main.store();
+    until_session(&main, |s| {
+        store.children(id).unwrap().len() == 2 && s.has_pending_child_results()
+    })
+    .await;
+
+    let found = client.find(id, "BUSY").await;
+
+    assert_eq!(found.total, 1, "{found:?}");
+    // Main's prompt was still running when it was searched: it is held until released.
+    until_session(&main, |s| s.has_work_to_stop()).await;
+    std::fs::write(f.launch().join("release-child"), "").unwrap();
+    std::fs::write(f.launch().join("release-main"), "").unwrap();
+    until_session(&main, |s| {
+        !s.has_pending_child_results()
+            && !s.has_submitting_child_results()
+            && !s.has_work_to_stop()
+            && !main.feed().children().any_open()
+    })
+    .await;
+    drop(main);
+    client.leave().await;
+    f.settle().await;
+}

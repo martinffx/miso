@@ -384,8 +384,9 @@ async fn a_failed_thread_fails_its_running_prompt_and_later_ones_at_once() {
     let mut open = Open::new().await;
     let (running, _) = open.prompt("go");
 
-    // A Session without turns cannot be opened again.
-    open.conn.update(Update::Closed);
+    // An older Daemon cannot open a Session without turns again.
+    open._daemon.older();
+    open.conn.hang_up();
 
     let error = running.answer().await.unwrap_err();
     assert!(error.message.contains("new thread"), "{}", error.message);

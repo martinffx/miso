@@ -7,3 +7,4 @@ pub mod daemon_control;
 pub mod logging;
 pub mod print;
 pub mod sessions;
+pub mod update;

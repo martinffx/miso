@@ -26,7 +26,7 @@ use std::pin::Pin;
 use uuid::Uuid;
 
 pub(crate) use crate::sse::SseDecoder;
-pub(crate) use events::{process_sse_messages, stream_end_error};
+use events::{process_sse_messages, stream_end_error};
 #[cfg(test)]
 pub(crate) use miso_core::provider::RESPONSES_BODY_FIELDS;
 pub(crate) use request::{ResponsesRequest, build_request};
@@ -34,7 +34,7 @@ pub(crate) use request::{ResponsesRequest, build_request};
 // Reached only from `#[cfg(test)]` code (this module's tests and the
 // `openai`/`openrouter` test helpers).
 #[cfg(test)]
-pub(crate) use crate::sse::{MAX_SSE_BUFFER_BYTES, SseMessage, parse_sse_message};
+use crate::sse::{MAX_SSE_BUFFER_BYTES, parse_sse_message};
 #[cfg(test)]
 pub(crate) use events::parse_response_event;
 #[cfg(test)]

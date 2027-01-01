@@ -44,5 +44,20 @@ pub(crate) fn decisions(
         });
         (tool_item_id, RequestParams { session_id, action })
     });
-    denials.chain(refusals).collect()
+    let withdrawals = waiting
+        .external_permissions()
+        .filter(|(session, _)| !others.contains(&session.id()))
+        .map(|(session, request)| {
+            (
+                request.id,
+                RequestParams {
+                    session_id: session.id(),
+                    action: Action::ExternalPermission {
+                        request_id: request.id,
+                        option_id: None,
+                    },
+                },
+            )
+        });
+    denials.chain(refusals).chain(withdrawals).collect()
 }

@@ -16,6 +16,25 @@ pub(crate) struct ChildSettings {
     pub tools: ToolRegistry,
 }
 
+impl ChildSettings {
+    /// External agents keep their own instructions and execute their own tools.
+    pub(crate) fn external_prompt(
+        &self,
+        definition: &AgentDefinition,
+        assignment: &str,
+    ) -> Result<String, miso_core::protocol::AgentError> {
+        if definition.tools.is_some() || self.mode.id() != miso_core::prompt::CODE_MODE_ID {
+            return Err(miso_core::protocol::AgentError::Config(
+                "An ACP Subagent cannot enforce Miso's tool list or Mode restrictions".into(),
+            ));
+        }
+        Ok(match &definition.prompt {
+            Some(instructions) => format!("{instructions}\n\nAssignment:\n{assignment}"),
+            None => assignment.to_owned(),
+        })
+    }
+}
+
 /// Resolve inheritance without IO, preserving the parent's execution ceiling.
 pub(crate) fn resolve_definition(
     definition: &AgentDefinition,

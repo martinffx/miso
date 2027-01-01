@@ -1,15 +1,23 @@
 //! Where the store's connection to the Daemon stands, and how it comes back.
 //!
 //! A dropped connection connects again once, and when that fails the Agent is gone for good
-//! (`Lost`). A stop the user asked for (`Stopped`, from the Daemon's `daemon/stopped` notice)
+//! (`Lost`), unless the Daemon refuses this build as too old (`Refused`): then the Runtime
+//! relaunches or gives up. A stop the user asked for (`Stopped`, from the Daemon's `daemon/stopped` notice)
 //! leaves the store disconnected: nothing goes out and no EOF reconnects it, until an explicit user
 //! submission wakes a Daemon ([`Remote::wake_for_submission`]). `Woken` is that one submission,
 //! whose request has not been written yet: its write settles the wake, so nothing of a wake
 //! outlives the submission that made it. A wake that fails stays `Stopped`, free to be tried again.
+//! A wake follows the Session it opened as a reconnect does (`reconnect.rs`), asking for the Mode
+//! and Model that were shown before the submission goes out. If the Session goes on in another one
+//! all the same, as after another terminal changed it, the submission does not go out.
 
-use super::{OpenParams, OpenStart, Recovery, Remote, TurnSummary, Unwritten};
-use miso_client::{ClientCall, ShutdownParams, Snapshot};
+use super::{
+    LastPrompt, OpenParams, OpenStart, Reached, Reconnected, Recovery, Remote, TurnSummary,
+    Unwritten,
+};
+use miso_client::{ClientCall, ShutdownParams};
 use miso_core::protocol::{Reply, RequestId};
+use miso_core::session_log::stored_model;
 use miso_core::types::event::Rejection;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -32,7 +40,7 @@ pub const SUBAGENT_GONE: &str = "that subagent is gone: its message was not sent
 
 /// Where the connection to the Daemon stands. It starts connected, and only a connection that
 /// came of a reconnect or a wake returns it there.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ConnectionState {
     #[default]
     Connected,
@@ -46,6 +54,9 @@ pub enum ConnectionState {
     /// A user submission woke a Daemon, and the request that needed it has not been written yet:
     /// that write settles the wake. Nothing of it outlives the submission.
     Woken,
+    /// A reconnect met a Daemon that refuses this build as too old, for this reason, until the
+    /// Runtime relaunches or gives up: nothing is sent.
+    Refused(String),
     /// The connection dropped and connecting again failed, or the Daemon refused a reopen: the
     /// Agent is gone for good, and nothing wakes it.
     Lost,
@@ -54,18 +65,18 @@ pub enum ConnectionState {
 impl ConnectionState {
     /// The Daemon is stopped and waits for the user to send something: only a submission wakes
     /// it, and everything else is refused.
-    pub fn is_stopped(self) -> bool {
+    pub fn is_stopped(&self) -> bool {
         matches!(self, Self::Stopped)
     }
 
     /// The Agent is gone for good: nothing more is sent or answered.
-    pub fn is_lost(self) -> bool {
+    pub fn is_lost(&self) -> bool {
         matches!(self, Self::Lost)
     }
 
-    /// Whether a call may go out now: not once the Agent is lost, and not while the Daemon is
-    /// stopped, until a submission wakes it.
-    pub fn reaches_daemon(self) -> bool {
+    /// Whether a call may go out now: not once the Agent is lost or refused, and not while the
+    /// Daemon is stopped, until a submission wakes it.
+    pub fn reaches_daemon(&self) -> bool {
         matches!(self, Self::Connected | Self::Restarting | Self::Woken)
     }
 }
@@ -108,22 +119,32 @@ impl Remote {
     pub(super) fn reconnect(&mut self) {
         let failed = self.settle_in_flight();
         let restarted = self.connection == ConnectionState::Restarting;
-        let open = self.open_params();
-        match self.daemon.reconnect(&open) {
-            Ok((snapshot, version)) => {
-                self.connected();
-                self.fold_reconnected(snapshot, failed);
-                if restarted {
-                    let message = version.map_or_else(
-                        || "Restarted".to_string(),
-                        |version| format!("Restarted on miso {version}"),
-                    );
+        let shown = self.shown_settings();
+        match self.daemon.reconnect(&self.open_params()) {
+            Reconnected::Attached {
+                snapshot,
+                daemon,
+                modes,
+            } => {
+                let message = restarted.then(|| format!("Restarted on miso {daemon}"));
+                self.follow_reopened(*snapshot, daemon, &modes, shown, failed);
+                if let Some(message) = message {
                     self.queue_notice(TurnSummary::Notice(message));
                 }
             }
-            Err(error) => {
-                self.lose(&format!("lost the daemon: {error}"));
+            Reconnected::TooOld(why) => {
+                self.connection = ConnectionState::Refused(why);
+                self.reached = Some(Reached::Refused);
             }
+            // The user stopped the Daemon that was connected to, whose notice came too early for
+            // `drain`.
+            Reconnected::Stopped => {
+                self.stop();
+                for id in failed {
+                    self.yolo_refused(id);
+                }
+            }
+            Reconnected::Failed(error) => self.lose(&format!("lost the daemon: {error}")),
         }
     }
 
@@ -135,6 +156,7 @@ impl Remote {
         self.connection = ConnectionState::Stopped;
         self.refusal = None;
         self.recovery = Recovery::Following;
+        self.self_update.forget();
         // The Daemon is going: what the dead connection still holds — an EOF in this batch or a
         // later one included — is its own traffic, so read and drop it.
         let _ = self.daemon.drain();
@@ -148,34 +170,51 @@ impl Remote {
     /// Wakes a stopped Daemon for a user submission, before the request that needs it goes out.
     /// The New-versus-Resume choice is the one a reconnect makes, the Snapshot replaces the copy
     /// and is published at once, and the store is `Woken` until that request's write settles it.
-    /// Does nothing when a Daemon can be reached already; a wake that fails leaves the store
-    /// `Stopped`, free to be tried again, and returns why.
+    /// Does nothing when a Daemon can be reached already. A wake that fails leaves the store
+    /// `Stopped`, free to be tried again, and returns why. One that finds the Session in another
+    /// Mode or on another Model than was shown says so too, and leaves the store connected: the
+    /// user sends again once they see it.
     pub(crate) fn wake_for_submission(&mut self) -> Result<(), String> {
         if self.connection != ConnectionState::Stopped {
             return Ok(());
         }
         let failed = self.settle_in_flight();
-        let open = self.open_params();
-        match self.daemon.wake(&open) {
-            Ok((snapshot, _version)) => {
-                self.connected();
-                // The submission's own write settles this. A write that lands makes the store
-                // `Connected`, one the connection refuses leaves the Daemon reached, and one that
-                // drops returns it to `Stopped`, so the message can be sent once more.
-                self.connection = ConnectionState::Woken;
-                self.fold_reconnected(snapshot, failed);
+        let shown = self.shown_settings();
+        let reason = match self.daemon.wake(&self.open_params()) {
+            Reconnected::Attached {
+                snapshot,
+                daemon,
+                modes,
+            } => {
+                let model = stored_model(self.session()).cloned();
+                self.follow_reopened(*snapshot, daemon, &modes, shown.clone(), failed);
                 // Published at once: the submission is resolved and written before the frame
                 // drains again, so it must see the root the wake opened. The pinned root stays as
                 // the frame pinned it, so no selector reads another Session mid-frame.
                 self.published = self.visible();
-                Ok(())
+                match self.changed_since(&shown, model.as_ref(), &modes) {
+                    Some(changed) => changed,
+                    None => {
+                        // Only now, for what is restored is not the submission, whose own write
+                        // settles this. A write that lands makes the store `Connected`, one the
+                        // connection refuses leaves the Daemon reached, and one that drops returns
+                        // it to `Stopped`, so the message can be sent once more.
+                        self.connection = ConnectionState::Woken;
+                        return Ok(());
+                    }
+                }
             }
-            Err(error) => {
-                let reason = format!("could not start the daemon: {error}");
-                self.note_refusal(&reason);
-                Err(reason)
+            // The Runtime relaunches onto a newer build if there is one. If not, the store is
+            // `Stopped` as after any wake that failed.
+            Reconnected::TooOld(why) => {
+                self.reached = Some(Reached::Refused);
+                why
             }
-        }
+            Reconnected::Stopped => DAEMON_STOPPED_TAKING.to_owned(),
+            Reconnected::Failed(error) => format!("could not start the daemon: {error}"),
+        };
+        self.note_refusal(&reason);
+        Err(reason)
     }
 
     /// The submission a wake opened the Daemon for will not be written after all: its draft has
@@ -186,48 +225,22 @@ impl Remote {
         }
     }
 
-    /// A Daemon was reached: what failed before it is past.
-    fn connected(&mut self) {
-        self.connection = ConnectionState::Connected;
-        self.refusal = None;
-    }
-
     /// The open the next connect makes: `New` when a root without turns has no Session Log to
     /// resume, else `Resume` of the root followed.
     pub(super) fn open_params(&self) -> OpenParams {
-        let start = if self.session().id() == self.root
-            && self.session().is_root_without_turns()
-            && self.session().pending_restorations().is_empty()
-        {
-            OpenStart::New
-        } else {
-            OpenStart::Resume { id: self.root }
-        };
+        let start = self
+            .reopen_id()
+            .map_or(OpenStart::New, |id| OpenStart::Resume { id });
         OpenParams {
             start,
             ..self.open.clone()
         }
     }
 
-    /// Folds a Snapshot that came of connecting again or of a wake: the copy is replaced, the
-    /// requests that were in flight are answered `failed`, and the yolo request is dropped when
-    /// the new copy carries yolo.
-    pub(super) fn fold_reconnected(&mut self, snapshot: Snapshot, failed: Vec<RequestId>) {
-        self.fold_snapshot(snapshot);
-        // After the fold, which replaces the copy the error would be shown on. A Session the
-        // Daemon reports with yolo on took the request before the drop.
-        if self.session().yolo() {
-            self.yolo_asked = None;
-        }
-        for id in failed {
-            self.yolo_refused(id);
-        }
-    }
-
     /// The cleanup a reconnect, a stop and a wake all make: a probe or a search in flight gets no
     /// answer, a `/reload` fails, and every request unanswered is answered as refused — a dropped
-    /// sender would leave its submission awaiting for good. Returns the ids answered, for
-    /// `fold_reconnected` to report on the new copy.
+    /// sender would leave its submission awaiting for good. A prompt among them is in doubt.
+    /// Returns the ids answered, for `follow_reopened` to report on the new copy.
     pub(super) fn settle_in_flight(&mut self) -> Vec<RequestId> {
         self.abandon_git();
         self.abandon_files();
@@ -243,6 +256,13 @@ impl Remote {
             sender.send(Reply::Rejected {
                 reason: Rejection::UnknownSession,
             });
+        }
+        if let LastPrompt::Asked(asked) = self.last_prompt {
+            self.last_prompt = if failed.contains(&asked) {
+                LastPrompt::InDoubt
+            } else {
+                LastPrompt::Settled
+            };
         }
         failed
     }

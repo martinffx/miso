@@ -4,14 +4,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use miso_core::providers::SharedProviders;
+use miso_core::providers::{SessionDriver, SharedProviders};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::agent_loop::{
-    LoopConfig, LoopWiring, RootClose, RootServers, agent_task_with_subagents,
-    initial_auto_approval,
-};
+use crate::agent_loop::{LoopConfig, LoopWiring, RootClose, RootServers, initial_auto_approval};
 use crate::command::Command;
 use crate::config_owner::{ConfigFollow, ConfigOwner};
 use miso_core::config::{McpConfig, ToolLimits};
@@ -25,19 +22,18 @@ use miso_core::provider::types::ProviderError;
 use miso_core::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use miso_core::types::{CallSettings, LiveChange};
 use miso_core::workspace_scope::{ReadRoot, WorkspaceScope};
-use miso_session::SessionStore;
 use miso_session::{LiveSession, StartupSession, map_live_session_error};
 use miso_tools::ShellSandbox;
 
 /// What a root is started from: the Session to open, the Project Context it runs in, and what
 /// the process shares with every root.
 pub struct RootSpec<'a, P> {
-    pub session_store: SessionStore,
+    pub live_session: LiveSession,
     pub session: StartupSession,
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
     pub context: Arc<ProjectContext>,
     pub settings: CallSettings,
-    pub provider: P,
+    pub driver: SessionDriver<P>,
     /// The Providers the root and its Subagents resolve theirs from.
     pub providers: SharedProviders<P>,
     /// The config owner the root saves through and follows.
@@ -58,11 +54,11 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
     spec: RootSpec<'_, P>,
 ) -> io::Result<Root<P>> {
     let RootSpec {
-        session_store,
+        mut live_session,
         session,
         context,
         settings,
-        provider,
+        driver,
         providers,
         config,
         config_mcp_rules,
@@ -71,13 +67,17 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         models,
         auth_path,
     } = spec;
-    let mut live_session =
-        LiveSession::start(session_store, session).map_err(map_live_session_error)?;
+
     let mut config = config.follow();
     // The Session the loop starts from: its settings (the model is set before the log's
     // `Created`) and the shared config, committed once before the first Client can attach.
     let mut initial = live_session.draft();
-    initial.replace_settings(settings.clone());
+    if matches!(driver, SessionDriver::Acp(Err(_))) {
+        // Preserve the stored Model ID while showing the transcript.
+        *initial.settings_mut() = settings.clone();
+    } else {
+        initial.replace_settings(settings.clone());
+    }
     let config_state = config.current();
     let saved = &config_state.saved;
     let workspace_root = context.origin.workspace_root();
@@ -92,17 +92,42 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
             .live_mut()
             .set_project_servers(Arc::new(summary.clone()));
     }
-    if session == StartupSession::New {
+    if matches!(session, StartupSession::New) && matches!(driver, SessionDriver::Native(_)) {
         let (auto_approval, error) = initial_auto_approval(&config_state.saved, &*providers);
         if let Some(error) = error {
             initial.emit(LiveChange::Error(Some(error)));
         }
         let _ = initial.apply_decider(|s| s.set_auto_approval(auto_approval));
     }
-    // A missing credential opens the Session and shows why.
-    if let Some(reason) = provider.unavailable() {
-        let reason = ProviderError::Credential(reason.into());
-        initial.emit(LiveChange::Error(Some(reason.into())));
+    match &driver {
+        SessionDriver::Native(provider) => {
+            if let Some(reason) = provider.unavailable() {
+                let reason = ProviderError::Credential(reason.into());
+                initial.emit(LiveChange::Error(Some(reason.into())));
+            }
+        }
+        SessionDriver::Acp(Ok(client)) => {
+            let conversation = client.conversation();
+            if matches!(session, StartupSession::New | StartupSession::Empty(_)) {
+                initial
+                    .apply_decider(|s| {
+                        s.bind_acp(settings.model.provider(), conversation.session_id.clone())
+                    })
+                    .map_err(io::Error::other)?;
+            } else if !matches!(
+                initial.session().runtime(),
+                miso_core::types::SessionRuntime::Acp { provider, session_id }
+                    if *provider == settings.model.provider() && session_id == &conversation.session_id
+            ) {
+                return Err(io::Error::other("ACP conversation changed during startup"));
+            }
+            initial.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+                conversation.capabilities.clone(),
+            ))));
+        }
+        SessionDriver::Acp(Err(error)) => {
+            initial.emit(LiveChange::Error(Some(AgentError::Other(error.clone()))));
+        }
     }
     initial.emit(LiveChange::Config(config_state.clone()));
     live_session
@@ -125,7 +150,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         trust,
     )?);
     Ok(Root {
-        provider,
+        driver,
         providers,
         initial_settings: settings,
         live_session,
@@ -147,7 +172,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
 
 /// One started root: its Live Session and everything its Agent loop needs, ready to `spawn`.
 pub struct Root<P> {
-    provider: P,
+    driver: SessionDriver<P>,
     providers: SharedProviders<P>,
     initial_settings: CallSettings,
     pub live_session: LiveSession,
@@ -210,33 +235,35 @@ impl<P: Provider + Send + Sync + 'static> Root<P> {
             wiring.models = self.models;
             wiring.env = self.context.env.clone();
             wiring.mcp = self.mcp;
-            {
-                wiring.close = self.close;
-            }
-            let config = LoopConfig {
-                settings: self.initial_settings,
-                prompt_modes: self.prompt_modes,
-                mode_id: self.initial_mode_id,
-                instructions: self.context.instructions.clone(),
-                limits: self.tool_limits,
-                skills: self.context.skills.clone(),
-                wiring,
-                ..LoopConfig::new(
-                    command_rx,
-                    self.provider,
-                    self.live_session,
-                    Arc::new(registry?),
-                )
-            };
-            agent_task_with_subagents(
-                config,
+            wiring.close = self.close;
+            let registry = Arc::new(registry?);
+            let config = crate::agent_loop::wire_root(
+                LoopConfig::<P, _> {
+                    settings: self.initial_settings,
+                    prompt_modes: self.prompt_modes,
+                    mode_id: self.initial_mode_id,
+                    instructions: self.context.instructions.clone(),
+                    limits: self.tool_limits,
+                    skills: self.context.skills.clone(),
+                    wiring,
+                    ..LoopConfig::<P, ()>::new(command_rx, (), self.live_session, registry)
+                },
                 self.providers,
                 self.context.agents.clone(),
                 self.max_children,
                 self.shell_permissions,
                 self.rule_writer,
-            )
-            .await
+            )?;
+            match self.driver {
+                SessionDriver::Native(provider) => {
+                    crate::agent_loop::run_agent_loop(config.bind(provider))
+                        .await
+                        .map(|_| ())
+                }
+                SessionDriver::Acp(client) => {
+                    crate::agent_loop::acp::run(config.bind(client)).await
+                }
+            }
         })
     }
 }

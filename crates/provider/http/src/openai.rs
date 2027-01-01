@@ -504,11 +504,6 @@ fn request_headers_for_backend(
 }
 
 #[cfg(test)]
-fn parse_sse_message(frame: &str) -> Option<responses_client::SseMessage> {
-    responses_client::parse_sse_message(frame)
-}
-
-#[cfg(test)]
 fn parse_response_event(data: &str) -> Result<Option<ProviderEvent>, ProviderError> {
     responses_client::parse_response_event("OpenAI", data).map(|(event, _)| event)
 }
@@ -530,33 +525,6 @@ fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> Pro
 
 async fn read_error_body_capped(response: Response, max_bytes: usize) -> String {
     http_errors::read_error_body_capped(response, max_bytes).await
-}
-
-#[cfg(test)]
-fn stream_end_error_for_backend(backend: OpenAiBackend, decoder: &SseDecoder) -> ProviderError {
-    responses_client::stream_end_error(&responses_policy(backend), decoder)
-}
-
-#[cfg(test)]
-fn stream_end_error(decoder: &SseDecoder) -> ProviderError {
-    stream_end_error_for_backend(OpenAiBackend::PublicApi, decoder)
-}
-
-#[cfg(test)]
-fn process_sse_messages_for_backend(
-    backend: OpenAiBackend,
-    decoder: &mut SseDecoder,
-    chunk: &[u8],
-) -> Result<Vec<ProviderEvent>, ProviderError> {
-    responses_client::process_sse_messages(decoder, chunk, &responses_policy(backend))
-}
-
-#[cfg(test)]
-fn process_sse_messages(
-    decoder: &mut SseDecoder,
-    chunk: &[u8],
-) -> Result<Vec<ProviderEvent>, ProviderError> {
-    process_sse_messages_for_backend(OpenAiBackend::PublicApi, decoder, chunk)
 }
 
 impl Provider for OpenAiProvider {

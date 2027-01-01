@@ -82,6 +82,18 @@ impl ChildFeeds {
         }
     }
 
+    /// The feeds of every Subagent a loop ran and the root has not imported.
+    pub fn all(&self) -> Vec<FeedHandle> {
+        lock(&self.0)
+            .open
+            .iter()
+            .filter_map(|(_, child)| match child {
+                Child::Followed(feed) => Some(feed.clone()),
+                Child::Unfollowed(_) => None,
+            })
+            .collect()
+    }
+
     pub fn insert(&self, id: Uuid, feed: FeedHandle) {
         lock(&self.0).put(id, Child::Followed(feed));
     }
@@ -186,7 +198,7 @@ impl ChildFeeds {
         held.into_iter()
             .map(|child| match child {
                 Ok(feed) => ChildSession {
-                    session: feed.written(),
+                    session: feed.session(),
                     followed: true,
                 },
                 Err(session) => ChildSession {

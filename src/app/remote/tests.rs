@@ -19,7 +19,7 @@ use miso_core::protocol::RequestId;
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::{SessionEvent, SessionField};
 use miso_core::types::{LiveChange, Session};
-use miso_ui_store::agent::{SubmissionSource, mode};
+use miso_ui_store::agent::{SubmissionSource, mode, remote::Reached};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,6 +30,7 @@ use uuid::Uuid;
 mod listing;
 mod reconnect;
 mod stop;
+mod takeover;
 mod version;
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -247,8 +248,10 @@ fn connect_answering(
             cwd: cwd(),
             env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
         },
+        None,
         agree,
     )
+    .map(|(app, _)| app)
 }
 
 #[test]
@@ -318,9 +321,11 @@ fn launch_verbosity_overrides_the_clients_config_for_this_ui_only() {
                 cwd: cwd(),
                 env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
             },
+            None,
             || false,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         // review-decision: The Client test checks launch precedence at the metadata handed to the UI. Drawing from ClientApp requires a real terminal. The UI harness tests the first frame separately. Revisit when ClientApp can draw headlessly.
         assert_eq!(app.ui.selection_metadata.verbosity, expected);
         assert_eq!(config.verbosity, saved.unwrap_or(Normal));

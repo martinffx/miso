@@ -7,6 +7,7 @@ use miso_core::protocol::{Action, Decision};
 use miso_core::types::{Item, ItemId, ResultDeliveryState, Session, Turn, TurnStatus};
 
 mod plan;
+mod restart;
 mod run;
 
 use run::{Ended, Run};
@@ -34,7 +35,7 @@ fn last_said(root: &Session) -> String {
         .iter()
         .filter_map(|item| match &**item {
             Item::Response(response) => Some(response.text().into_owned()),
-            Item::Reasoning(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Reasoning(_) | Item::Tool(_) => None,
         })
         .collect()
 }

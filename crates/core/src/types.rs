@@ -22,6 +22,8 @@ mod durable;
 mod error;
 pub mod event;
 mod executing;
+mod external_activity;
+pub use external_activity::{ActivityUpdate, ExternalActivity, ExternalStatus};
 mod live;
 mod note;
 mod part;
@@ -29,6 +31,7 @@ pub use part::PageTurn;
 mod piped_text;
 mod recovery_deciders;
 mod rejection;
+mod runtime;
 mod session_deciders;
 mod settings;
 mod text;
@@ -57,6 +60,10 @@ pub use error::SessionValidationError;
 pub use note::normalize_note;
 pub use note::{ApprovalNote, NoteError};
 pub use piped_text::{PipedText, PipedTextError};
+pub use runtime::{
+    AcpSessionId, ExternalChoice, ExternalOption, ExternalPermission, RuntimeCapabilities,
+    SessionRuntime,
+};
 
 pub use decider::apply_decider;
 #[cfg(any(test, feature = "test-support"))]
@@ -104,6 +111,8 @@ pub type ItemId = Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     kind: SessionKind,
+    #[serde(skip_serializing_if = "SessionRuntime::is_native")]
+    runtime: Arc<SessionRuntime>,
     id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_plan: Option<ActivePlan>,
@@ -132,6 +141,7 @@ impl Same for Session {
     fn same(&self, other: &Self) -> bool {
         let Session {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -150,6 +160,7 @@ impl Same for Session {
         } = self;
         let Session {
             kind: other_kind,
+            runtime: other_runtime,
             id: other_id,
             active_plan: other_active_plan,
             todos: other_todos,
@@ -167,6 +178,7 @@ impl Same for Session {
             live: other_live,
         } = other;
         id == other_id
+            && runtime.same(other_runtime)
             && reasoning_effort == other_reasoning_effort
             && model == other_model
             && kind.same(other_kind)
@@ -266,6 +278,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             kind: SessionKind::root(),
+            runtime: Arc::default(),
             id: Uuid::new_v4(),
             turns: imbl::Vector::new(),
             oversized: imbl::OrdSet::new(),
@@ -282,6 +295,15 @@ impl Default for Session {
 }
 
 impl Session {
+    /// A root Session with nothing in it under `id`: one that had no turns, and so no log, is
+    /// made again under the id its Clients know.
+    pub fn empty_root(id: Uuid) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+
     /// The exhaustive form: `SessionKind::Root` vs `SessionKind::Delegated`.
     /// Prefer this over `delegation()`/`delegation_mut()` wherever the code
     /// needs to branch on root-vs-child, so an unhandled state is a compile
@@ -347,6 +369,12 @@ impl Session {
     /// the UI acknowledges them.
     pub fn is_root_without_turns(&self) -> bool {
         matches!(self.kind, SessionKind::Root { .. }) && self.turns.is_empty()
+    }
+
+    /// A root with no turns and no Pending Restorations has no Session Log, so it cannot be
+    /// resumed.
+    pub fn has_no_log(&self) -> bool {
+        self.is_root_without_turns() && self.pending_restorations().is_empty()
     }
 
     pub fn live(&self) -> &LiveState {
@@ -478,7 +506,9 @@ impl Session {
                     Item::Tool(tool) if tool.id == tool_item_id && tool.origin.is_provider() => {
                         Some(tool)
                     }
-                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                    Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => {
+                        None
+                    }
                 })
         })
     }
@@ -500,7 +530,10 @@ impl Session {
                     .iter()
                     .find_map(|item| match &**item {
                         Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status()),
-                        Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                        Item::External(_)
+                        | Item::Response(_)
+                        | Item::Reasoning(_)
+                        | Item::Tool(_) => None,
                     })
             })
         })

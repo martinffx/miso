@@ -4,6 +4,8 @@ use thiserror::Error;
 /// live transitions that keep it valid.
 #[derive(Debug, Error)]
 pub enum SessionValidationError {
+    #[error("the saved model belongs to another ACP profile")]
+    RuntimeProviderMismatch,
     #[error("invalid checklist: {0}")]
     InvalidTodos(&'static str),
     #[error("turn timestamps are invalid")]

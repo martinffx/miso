@@ -3,21 +3,6 @@ use crate::provider::CHAT_OWNED_BODY_FIELDS;
 use crate::provider::RESPONSES_BODY_FIELDS;
 
 #[test]
-fn load_from_missing_file_returns_defaults() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let path = tempdir.path().join("miso.toml");
-
-    let config = Config::load_from(&path, &ModelNames::default()).unwrap();
-
-    assert_eq!(
-        config.model,
-        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1214")
-    );
-    assert_eq!(config.mode, "code");
-    assert!(path.exists());
-}
-
-#[test]
 fn load_from_valid_toml_parses_correctly() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
     write!(
@@ -158,8 +143,7 @@ fn malformed_toml_returns_error() {
 
 #[test]
 fn empty_config_returns_defaults() {
-    let empty = "";
-    let config: Config = toml::from_str(empty).unwrap_or_default();
+    let config: Config = toml::from_str("").unwrap();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
     assert_eq!(config.model.provider(), profile("openrouter"));

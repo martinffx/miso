@@ -18,6 +18,8 @@ use super::{
 #[derive(Deserialize)]
 pub struct RawSession {
     kind: SessionKind,
+    #[serde(default)]
+    runtime: Arc<super::SessionRuntime>,
     id: Uuid,
     #[serde(default)]
     active_plan: Option<super::ActivePlan>,
@@ -40,6 +42,7 @@ impl TryFrom<RawSession> for Session {
     fn try_from(raw: RawSession) -> Result<Self, Self::Error> {
         let RawSession {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -51,6 +54,7 @@ impl TryFrom<RawSession> for Session {
         } = raw;
         let session = Session {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -72,6 +76,7 @@ impl TryFrom<RawSession> for Session {
 /// is at most one) and its index in `turns`; only its Tool Items are durable.
 struct DurableParts<'a> {
     kind: &'a SessionKind,
+    runtime: &'a Arc<super::SessionRuntime>,
     id: Uuid,
     active_plan: &'a Option<super::ActivePlan>,
     todos: &'a imbl::Vector<crate::todo::TodoItem>,
@@ -120,6 +125,7 @@ impl Session {
         }
         Session {
             kind: parts.kind.clone(),
+            runtime: parts.runtime.clone(),
             id: parts.id,
             active_plan: parts.active_plan.clone(),
             todos: parts.todos.clone(),
@@ -139,6 +145,7 @@ impl Session {
     fn durable_parts(&self) -> DurableParts<'_> {
         let Session {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -158,6 +165,7 @@ impl Session {
         });
         DurableParts {
             kind,
+            runtime,
             id: *id,
             active_plan,
             todos,
@@ -167,18 +175,6 @@ impl Session {
             continuation: *continuation,
             mode,
         }
-    }
-
-    /// Sessions are valid by construction (transitions refuse invalid states;
-    /// `TryFrom<RawSession>` validates input), so this is a debug-build
-    /// regression tripwire, not a runtime check.
-    #[cfg(test)]
-    pub(crate) fn debug_assert_valid(&self) {
-        debug_assert!(
-            self.validate().is_ok(),
-            "session violates an invariant: {:?}",
-            self.validate().err()
-        );
     }
 
     /// Parses stored JSON the way the session store does: input struct first,
@@ -203,9 +199,9 @@ impl Session {
     }
 
     /// The cross-turn rules a `Session` must satisfy. Production callers are
-    /// `validate_folded` (`SessionDraft::apply` and log replay) and `TryFrom<RawSession>`;
-    /// `debug_assert_valid` is test-only.
+    /// `validate_folded` (`SessionDraft::apply` and log replay) and `TryFrom<RawSession>`.
     pub(super) fn validate(&self) -> Result<(), SessionValidationError> {
+        self.runtime.check_provider(&self.kind)?;
         crate::todo::validate_todos(self.todos.iter())
             .map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;

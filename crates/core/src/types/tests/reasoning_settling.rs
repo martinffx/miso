@@ -14,7 +14,7 @@ fn reasoning_items(session: &Session) -> Vec<&ReasoningItem> {
         .iter()
         .filter_map(|item| match &**item {
             Item::Reasoning(reasoning) => Some(reasoning),
-            Item::Response(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Response(_) | Item::Tool(_) => None,
         })
         .collect()
 }

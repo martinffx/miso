@@ -26,6 +26,7 @@ fn start(fixture: &Fixture) -> JoinHandle<io::Result<Stop>> {
             registry,
             miso_client::test_build_id(),
             ClientEnv::default(),
+            None,
         )
         .await
     })

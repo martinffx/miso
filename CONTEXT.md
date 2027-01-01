@@ -28,6 +28,14 @@ _Avoid_: Graceful shutdown, drain, restart, quit.
 The identifier of one build of Miso (its version and commit), which a Client and the Daemon exchange with their minimum supported versions. A Client and a Daemon serve each other unless one is older than the other's minimum supported version.
 _Avoid_: Version, release.
 
+**Build**:
+How a running Miso was made: a release build, published by Miso's release for one platform, or a source build, made by anyone else.
+_Avoid_: Build Id (which names one build's version and commit).
+
+**Self-Update**:
+Miso replacing its own binary with a newer release and moving onto it. The user chooses whether that happens without asking, after asking, or not at all.
+_Avoid_: Update on its own in code (that is a Session Update).
+
 **Runtime Directory**:
 The private per-user directory where the Daemon keeps its socket and Instance Lock.
 _Avoid_: State directory, temp directory.
@@ -71,6 +79,10 @@ _Avoid_: ACP (the external protocol `miso acp` speaks to an editor); Command whe
 **Session**:
 A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into its Session Log.
 _Avoid_: Transcript, chat log when the resumable scope matters.
+
+**Session Runtime**:
+Who drives a Session's turns. Miso runs a Native Session and an external agent runs an ACP Session. A Session keeps its runtime across restarts.
+_Avoid_: Mode, Provider Call.
 
 **Agent loop**:
 The task that owns one Live Session: it receives Commands, drives Provider Calls and tools, and publishes that Session. The root and each Subagent have their own.
@@ -129,7 +141,7 @@ The per-root-Session toggle that sends calls awaiting approval to the Decision M
 _Avoid_: Auto mode, Mode, permission policy, sandbox.
 
 **Decision Model**:
-The configured Model selected to issue a Ruling (approve, deny, or escalate to the user) on a call awaiting approval while Auto Approval is on.
+The native Model selected to issue a Ruling (approve, deny, or escalate to the user) on a call awaiting approval while Auto Approval is on.
 _Avoid_: Decider (a side-effect-free Session function), reviewer agent.
 
 **Yolo Mode**:
