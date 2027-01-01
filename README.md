@@ -109,6 +109,12 @@ Nebius Token Factory, Baseten, OpenCode Go and OpenCode Zen are in
 [docs/providers.md](docs/providers.md). The keys and rules are in
 [docs/usage.md](docs/usage.md#configured-providers).
 
+To run a signed-in coding CLI as Main or a Subagent, add an
+[ACP profile](docs/providers.md#external-agents-over-acp) and pick
+`<profile>/default` with `/model` for Main. The CLI controls its tools and
+permissions. See [running an external agent](docs/usage.md#running-an-external-agent)
+for delegation, recovery and compatibility limits.
+
 MCP servers run outside the shell sandbox with your full authority. `/mcp` lists them and lets
 you reconnect, disable or enable one, and answer a repo's `.mcp.json`, which starts nothing until
 you approve it. A new or edited definition in `miso.toml` applies after `/restart`. See
