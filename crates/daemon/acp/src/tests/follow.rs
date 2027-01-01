@@ -46,7 +46,7 @@ pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot 
     }
 }
 
-/// The Replicas of `snapshot` with each Subagent's Session loaded, as a Client's attach does.
+/// The Replicas of `snapshot` with each Subagent's Session loaded.
 pub(super) fn replicas_with(root: Session, children: Vec<ChildSnapshot>) -> Replicas {
     let mut replicas = Replicas::new(snapshot(root.clone(), children.clone()));
     for child in children {

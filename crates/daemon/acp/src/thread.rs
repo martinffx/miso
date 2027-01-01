@@ -15,6 +15,9 @@
 //! ends. Its approvals are asked on it. Without child threads, nothing of it is shown, and its
 //! approvals are asked on the root's thread, though the decision still goes to the Subagent.
 //!
+//! An attach only lists the Subagents; their Sessions are asked for after it (`loads`). `load`
+//! is answered once the editor was sent them all.
+//!
 //! A lag, a closed feed and an update that does not fold are recovered by asking the Daemon for a
 //! Snapshot (`recover`), which is compared with what the editor was sent. A lost Daemon is
 //! connected to once more, and the same Session resumed; a running prompt stays open and ends with
@@ -67,6 +70,7 @@ const REPLACED: &str = "this session was opened again";
 
 mod children;
 mod editor;
+mod loads;
 mod options;
 mod recover;
 mod trust;
@@ -252,6 +256,9 @@ impl Thread {
     }
 }
 
+/// Answers the call that opened a thread, with its result or why it failed.
+pub(super) type Answering = Box<dyn FnOnce(Result<(), Error>) -> Result<(), Error> + Send>;
+
 /// The task that owns one thread's state.
 pub(super) struct Owner {
     pub(super) id: SessionId,
@@ -267,8 +274,10 @@ pub(super) struct Owner {
     /// How to connect to the Daemon again.
     reach: Reach,
     recovery: Recovery,
-    /// A re-attach's Snapshot, awaiting the Sessions of the Subagents it listed.
-    loading: Option<recover::Loading>,
+    /// The finished Subagents still to load, one at a time.
+    finished: loads::Finished,
+    /// The call that opened the thread, while it waits for the Subagents it replays.
+    answering: Option<Answering>,
     inputs: mpsc::UnboundedReceiver<Input>,
     follow: Follow,
     sent: Sent,
@@ -319,7 +328,8 @@ impl Owner {
             outbox,
             reach,
             recovery: Recovery::Following,
-            loading: None,
+            finished: loads::Finished::default(),
+            answering: None,
             inputs,
             follow: Follow::new(replicas),
             sent,
@@ -340,22 +350,30 @@ impl Owner {
         Ok((thread, owner))
     }
 
+    /// Runs the owner on the editor's connection, ending with it. The call that opened the thread
+    /// was answered already, so that the editor has its id, unless `answering` is given: then the
+    /// owner answers it once the editor was sent every Subagent.
+    pub(super) fn start(mut self, answering: Option<Answering>) -> Result<(), Error> {
+        self.answering = answering;
+        self.cx.clone().spawn(self.run())
+    }
+
     /// Offers the Skills as commands, which the Session's catalog fixes for as long as it is live,
-    /// and says what the editor cannot show, then runs the owner on the editor's connection,
-    /// ending with it. Called after the call that opened the thread was answered, so the editor
-    /// has its id.
-    pub(super) fn start(mut self) -> Result<(), Error> {
+    /// and says what the editor cannot show, once.
+    fn announce(&mut self) -> Result<(), Stop> {
         if let Some(commands) = self.commands.take() {
             let update = SessionUpdate::AvailableCommandsUpdate(commands);
             self.cx
-                .send_notification(SessionNotification::new(self.id.clone(), update))?;
+                .send_notification(SessionNotification::new(self.id.clone(), update))
+                .map_err(|_| Stop::Quiet)?;
         }
         if let Some(notice) = self.notice.take() {
             let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(notice.into()));
             self.cx
-                .send_notification(SessionNotification::new(self.id.clone(), update))?;
+                .send_notification(SessionNotification::new(self.id.clone(), update))
+                .map_err(|_| Stop::Quiet)?;
         }
-        self.cx.clone().spawn(self.run())
+        Ok(())
     }
 
     async fn run(mut self) -> Result<(), Error> {
@@ -376,13 +394,25 @@ impl Owner {
     }
 
     async fn follow(&mut self) -> Result<(), Stop> {
+        if self.answering.is_none() {
+            self.announce()?;
+        }
         self.send_updates()?;
+        self.load_listed();
         self.sync_requests();
         self.read_providers();
         // When the prompts that wait for a reason give up: messages that change nothing do not
         // push it back.
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
+            if !self.follow.replicas().is_loading()
+                && let Some(answering) = self.answering.take()
+            {
+                answering(Ok(())).map_err(|_| Stop::Quiet)?;
+                self.announce()?;
+                self.sync_requests();
+                self.read_providers();
+            }
             let input = if self.follow.prompts().awaiting_reason() {
                 let at =
                     *deadline.get_or_insert_with(|| tokio::time::Instant::now() + REASON_GRACE);
@@ -415,33 +445,14 @@ impl Owner {
     }
 
     async fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
-        let mut queue = std::collections::VecDeque::from([inbound]);
-        while let Some(inbound) = queue.pop_front() {
-            // A re-attach's load takes every message while it waits for the Subagents it asked for.
-            if let Some(mut loading) = self.loading.take() {
-                match loading.load.receive(inbound) {
-                    None => {
-                        self.loading = Some(loading);
-                        continue;
-                    }
-                    Some(loaded) => {
-                        // The messages held meanwhile are read again in order, ahead of any tail.
-                        let held = self.loaded(loading, loaded)?;
-                        queue.extend(held);
-                    }
-                }
-            } else {
-                self.dispatch(inbound).await?;
-            }
-            // A refused Cancel waits for the lines that moved its turn, which may come after the
-            // refusal.
-            let again = RequestId::new_v4();
-            if let Some(turn_id) = self.follow.retry(again) {
-                self.send_cancel(again, turn_id);
-            }
-            self.answer()?;
+        self.dispatch(inbound).await?;
+        // A refused Cancel waits for the lines that moved its turn, which may come after the
+        // refusal.
+        let again = RequestId::new_v4();
+        if let Some(turn_id) = self.follow.retry(again) {
+            self.send_cancel(again, turn_id);
         }
-        Ok(())
+        self.answer()
     }
 
     /// Applies one message from the Daemon.
@@ -453,6 +464,10 @@ impl Owner {
                     self.session_update(session_id, update)?;
                 }
             }
+            Inbound::Message(ServerMessage::Result {
+                id,
+                result: ServerResult::Subagent(child),
+            }) => self.subagent_answered(id, *child)?,
             Inbound::Message(ServerMessage::Result { id, result }) if self.recovering(id) => {
                 self.recovered(result)?;
                 self.send_updates()?;
@@ -471,13 +486,17 @@ impl Owner {
                 id: Some(id),
                 error,
             }) => {
-                self.recovery_refused(id, &error.to_string())?;
-                self.refused(id, error.to_string());
+                if !self.subagent_refused(id, &error.to_string()) {
+                    self.recovery_refused(id, &error.to_string())?;
+                    self.refused(id, error.to_string());
+                }
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
-                if let Some(id) = fault.id {
+                if let Some(id) = fault.id
+                    && !self.subagent_refused(id, &fault.to_string())
+                {
                     self.recovery_refused(id, &fault.to_string())?;
                     self.refused(id, fault.to_string());
                 }
@@ -602,6 +621,9 @@ impl Owner {
     /// Ends every prompt and change of an option, open or still on its way, with the reason the
     /// thread ended.
     fn fail_prompts(&mut self, reason: &str) {
+        if let Some(answering) = self.answering.take() {
+            let _ = answering(Err(internal(reason)));
+        }
         self.fail_running(reason);
         self.inputs.close();
         while let Ok(input) = self.inputs.try_recv() {
@@ -627,13 +649,6 @@ impl Owner {
         self.sent.options(self.follow.replicas().root())
     }
 
-    /// Sends the editor all it lacks of the root, before the call that opened this thread is
-    /// answered. Notifications sent before a response reach the editor before it.
-    pub(super) fn replay(&mut self) -> Result<(), Error> {
-        self.send_updates()
-            .map_err(|_| internal("the editor closed its connection"))
-    }
-
     /// Sends the editor what it lacks of the root, unless the editor opened the session again: the
     /// thread that took its place sends from now on.
     fn send_updates(&mut self) -> Result<(), Stop> {
@@ -649,6 +664,10 @@ impl Owner {
             self.cx
                 .send_notification(SessionNotification::new(session, update))
                 .map_err(|_| Stop::Quiet)?;
+        }
+        // A finished Subagent's Session is held only until the editor has it.
+        for id in self.follow.replicas_mut().unload_finished() {
+            self.children.release(id);
         }
         Ok(())
     }

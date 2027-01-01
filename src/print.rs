@@ -218,10 +218,7 @@ fn answer(
 /// Turns Yolo Mode on for the Session, which saves it, and takes a Snapshot that has it.
 fn turn_yolo_on(seated: &mut Seated) -> Result<(), Box<dyn Error>> {
     // The run refuses a busy Session, so the work in it must not be let loose first.
-    let mut replicas = Replicas::new((*seated.snapshot).clone());
-    for child in seated.subagents.clone() {
-        replicas.load(child);
-    }
+    let replicas = Replicas::new((*seated.snapshot).clone());
     if Follow::new(replicas).is_busy() {
         return Ok(());
     }
@@ -235,10 +232,9 @@ fn turn_yolo_on(seated: &mut Seated) -> Result<(), Box<dyn Error>> {
         plan_reviews: false,
         session_id,
     };
-    let attached = seated.client.attach(attach)?;
-    if attached.snapshot.session.yolo() {
-        seated.snapshot = attached.snapshot;
-        seated.subagents = attached.subagents;
+    let snapshot = seated.client.attach(attach)?;
+    if snapshot.session.yolo() {
+        seated.snapshot = snapshot;
         Ok(())
     } else {
         Err("could not turn yolo on for the session".into())

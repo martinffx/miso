@@ -236,6 +236,27 @@ fn turns_from_before_this_prompt_are_never_printed() {
 }
 
 #[test]
+fn a_subagent_joined_after_the_prompt_prints_only_what_it_did_since() {
+    let root = root(Vec::new());
+    let old = Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::Finalized,
+        Utc::now() - TimeDelta::hours(1),
+        vec![shell("old", ToolItemStatus::Completed)],
+    ));
+    let mut child = child_of(&root, vec![old]);
+    let (at_prompt, _) = snapshot(&root, &[&child]);
+    let mut printed = Printed::before_prompt(&Replicas::new(at_prompt));
+
+    let new = turn(vec![shell("new", ToolItemStatus::Completed)]);
+    child.turns_mut_for_test().push(new);
+
+    assert_eq!(
+        activity(&replicas(&root, &[&child]), &mut printed),
+        ["> shell(new)"]
+    );
+}
+
+#[test]
 fn subagents_calls_are_included() {
     let root = root(vec![turn(vec![call(
         "subagent",

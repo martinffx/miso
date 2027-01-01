@@ -471,30 +471,6 @@ fn parse_session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Se
     Session::try_from(raw).map_err(serde::de::Error::custom)
 }
 
-/// What an attach answered: the root as the Daemon holds it now, and each Subagent the Snapshot
-/// listed that answered, in the order it listed them.
-#[derive(Debug, Clone)]
-pub struct Attached {
-    pub snapshot: Box<Snapshot>,
-    pub subagents: Vec<ChildSnapshot>,
-}
-
-impl Attached {
-    /// An attach that answered `snapshot` alone: no Subagent it lists was loaded.
-    pub fn of(snapshot: Snapshot) -> Self {
-        Self {
-            snapshot: Box::new(snapshot),
-            subagents: Vec::new(),
-        }
-    }
-}
-
-impl From<Snapshot> for Attached {
-    fn from(snapshot: Snapshot) -> Self {
-        Self::of(snapshot)
-    }
-}
-
 /// What a request answers with. Self-describing, so a response parses without knowing which
 /// request it answers.
 #[derive(Debug, Clone, Serialize, Deserialize)]

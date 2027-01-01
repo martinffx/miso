@@ -193,8 +193,22 @@ impl Daemon {
     }
 
     /// The Client attaches, and gets the root as it is now plus the list of Subagents. Each
-    /// listed Subagent's Session then answers the `subagent` call the Client sends for it.
+    /// running one's Session then answers the `subagent` call the Client sends for it.
     pub(super) fn serve_attach(&mut self, children: Vec<ChildSnapshot>) {
+        self.serve_listing(&children);
+        let running = children.into_iter().filter(|child| {
+            child
+                .session
+                .delegation()
+                .is_some_and(|delegation| !delegation.is_settled())
+        });
+        for child in running {
+            self.serve_subagent(child);
+        }
+    }
+
+    /// Answers the Client's `attach`, listing `children` without their Sessions.
+    pub(super) fn serve_listing(&mut self, children: &[ChildSnapshot]) {
         let id = self.next_attach();
         let listed = children
             .iter()
@@ -203,20 +217,27 @@ impl Daemon {
         let snapshot = Snapshot::of(self.seq, self.session.clone(), listed);
         self.answer(id, ServerResult::Snapshot(Box::new(snapshot)));
         self.lagged = false;
-        for child in children {
-            self.serve_subagent(child);
-        }
     }
 
-    /// Answers the Client's `subagent` call for one Subagent with its Session.
-    pub(super) fn serve_subagent(&mut self, child: ChildSnapshot) {
+    /// The Client's next call, which asks for a Subagent: its id and the Subagent's.
+    pub(super) fn next_subagent(&mut self) -> (RequestId, ItemId) {
         let call = self.next_call().expect("the Client asks for the Subagent");
         let ClientCall::Subagent(params) = call.call else {
             panic!("not a subagent call: {:?}", call.call);
         };
         assert_eq!(params.session_id, self.session.id());
-        assert_eq!(params.subagent_id, child.session_id);
-        self.answer(call.id, ServerResult::Subagent(Box::new(child)));
+        (call.id, params.subagent_id)
+    }
+
+    /// Answers the Client's `subagent` call for one Subagent with its Session.
+    pub(super) fn serve_subagent(&mut self, child: ChildSnapshot) {
+        let (id, subagent_id) = self.next_subagent();
+        assert_eq!(subagent_id, child.session_id);
+        self.answer_subagent(id, child);
+    }
+
+    pub(super) fn answer_subagent(&mut self, id: RequestId, child: ChildSnapshot) {
+        self.answer(id, ServerResult::Subagent(Box::new(child)));
     }
 
     /// The Client fell behind: it is told, and gets no more updates until it attaches again.

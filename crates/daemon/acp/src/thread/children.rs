@@ -60,6 +60,9 @@ pub(crate) struct Children {
     /// Makes the paths of a Subagent's `edit` and `write` absolute, as the root's are.
     root: PathBuf,
     known: HashMap<Uuid, Known>,
+    /// Those listed when the thread resumed and not seen since: what each holds when it is first
+    /// seen counts as sent.
+    resumed: HashSet<Uuid>,
 }
 
 impl Children {
@@ -69,26 +72,28 @@ impl Children {
             support,
             root,
             known: HashMap::new(),
+            resumed: HashSet::new(),
         }
     }
 
-    /// The content `replicas` holds counts as sent, as for a Session resumed without a replay:
-    /// each Subagent is still announced, and what it writes next goes out as what follows.
+    /// The content the listed Subagents hold counts as sent, as for a Session resumed without a
+    /// replay: each one is still announced, and what it writes next goes out as what follows.
     pub(crate) fn primed(support: Subagents, root: PathBuf, replicas: &Replicas) -> Self {
         let mut children = Self::new(support, root);
-        if support == Subagents::Supported {
-            for child in replicas.subagents() {
-                let sent = Sent::primed(children.root.clone(), child.session);
-                children.known.insert(
-                    child.id,
-                    Known {
-                        sent,
-                        told: Told::Nothing,
-                    },
-                );
-            }
-        }
+        children.resumed = replicas.listed_only().collect();
         children
+    }
+
+    /// Whether the editor shows anything of a Subagent.
+    pub(crate) fn shows(&self) -> bool {
+        self.support == Subagents::Supported
+    }
+
+    /// Lets go of the Session of Subagent `id`, which is dropped, keeping what the editor has.
+    pub(crate) fn release(&mut self, id: Uuid) {
+        if let Some(known) = self.known.get_mut(&id) {
+            known.sent.release();
+        }
     }
 
     /// The ACP session a call waiting in `session` is asked about on: the Subagent's own thread,
@@ -125,6 +130,14 @@ impl Children {
             if known.told == Told::Nothing {
                 out.push((None, announcement(&child, true)));
                 known.told = now;
+            }
+            if self.resumed.contains(&child.id) {
+                // One the Daemon is joining holds nothing yet.
+                if child.session.delegation().is_none() {
+                    continue;
+                }
+                self.resumed.remove(&child.id);
+                known.sent = Sent::primed(self.root.clone(), child.session);
             }
             let content = known.sent.compare(child.session, &HashSet::new());
             out.extend(content.into_iter().map(|update| (Some(child.id), update)));

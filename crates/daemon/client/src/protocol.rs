@@ -50,10 +50,10 @@ pub use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::MAX_TITLE_CHARS;
 pub use message::{
-    AttachParams, Attached, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams,
-    GitParams, HelloParams, HelloResult, ListedState, ListedSubagent, OpenParams, OpenStart,
-    Opened, ReloadParams, RequestParams, SandboxBackend, SandboxStatus, ServerMessage,
-    ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Update,
+    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
+    HelloParams, HelloResult, ListedState, ListedSubagent, OpenParams, OpenStart, Opened,
+    ReloadParams, RequestParams, SandboxBackend, SandboxStatus, ServerMessage, ServerResult,
+    SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Update,
 };
 
 #[cfg(test)]

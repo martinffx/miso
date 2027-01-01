@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::approvals::{await_response, gate, shell_approval};
 use super::follow::subagent;
-use super::harness::{Conn, Daemon, Editor, Script, Seen, Stored, submitted};
+use super::harness::{Conn, Daemon, Editor, Script, Seen, Stored, submitted, with_subagents};
 use super::open::start_reply;
 use crate::threads::Threads;
 use miso_client::{
@@ -373,7 +373,8 @@ async fn a_loaded_session_with_a_finished_subagent_answers_a_later_prompt() {
             context_breakdown: None,
         }],
     }]);
-    let mut editor = Editor::connect(&Threads::new(stub.target())).await;
+    // An editor with child threads, so that the finished Subagent is loaded.
+    let mut editor = Editor::connect_with(&Threads::new(stub.target()), with_subagents()).await;
     editor.load(&id, cwd().path()).await.unwrap();
     editor.until_answer().await;
     let mut seat = stub.seated();

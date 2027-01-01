@@ -284,13 +284,17 @@ impl Threads {
         };
         // What the answer says of the options counts as sent, so it comes before the replay.
         let options = owner.options();
-        if opening.replays()
-            && let Err(error) = owner.replay()
-        {
-            return responder.respond_with_error(error);
+        let answer = answer(&owner.id, options);
+        // A replay is answered by the owner, once every Subagent has been sent.
+        if opening.replays() {
+            let answering = move |replayed| match replayed {
+                Ok(()) => responder.respond(answer),
+                Err(error) => responder.respond_with_error(error),
+            };
+            return owner.start(Some(Box::new(answering)));
         }
-        responder.respond(answer(&owner.id, options))?;
-        owner.start()
+        responder.respond(answer)?;
+        owner.start(None)
     }
 }
 
@@ -435,15 +439,11 @@ fn seat(
         daemon_version: _,
         opened,
         snapshot,
-        subagents,
     } = seated;
     if let Standing::Other(version) = standing {
         tracing::warn!(%version, "the daemon is from another miso");
     }
-    let mut replicas = Replicas::new(*snapshot);
-    for child in subagents {
-        replicas.load(child);
-    }
+    let replicas = Replicas::new(*snapshot);
     let root = opened.origin.workspace_root().to_path_buf();
     let workspace = Workspace {
         root: root.clone(),

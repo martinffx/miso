@@ -88,6 +88,17 @@ impl Sent {
         }
     }
 
+    /// Lets go of the Session compared last, and keeps what the editor was sent of it. The next
+    /// compare walks the whole Session again.
+    pub(super) fn release(&mut self) {
+        self.turns.clear();
+        for item in self.items.values_mut() {
+            item.from = None;
+        }
+        self.progress = imbl::HashMap::new();
+        self.title_turn = None;
+    }
+
     /// The editor is offered config options from `offer` on. Their first sending is `options`.
     pub(super) fn offering(mut self, offer: Offer) -> Self {
         self.offering = Some(Offering { offer, sent: None });

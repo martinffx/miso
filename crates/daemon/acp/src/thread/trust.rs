@@ -226,14 +226,10 @@ fn reopen(mut seated: Seated, open: OpenParams) -> Result<Seated, ConnectError> 
         plan_reviews: false,
         session_id: opened.session_id,
     };
-    let attached = seated.client.attach(attach).map_err(|error| match error {
-        ConnectError::NotFound(message) => ConnectError::NotFound(message),
-        other => other,
-    })?;
+    let snapshot = seated.client.attach(attach)?;
     Ok(Seated {
         opened,
-        snapshot: attached.snapshot,
-        subagents: attached.subagents,
+        snapshot,
         ..seated
     })
 }

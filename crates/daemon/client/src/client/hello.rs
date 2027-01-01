@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use semver::Version;
 use uuid::Uuid;
 
-use super::{Attached, Client, ConnectError, Inbound, Launcher, Seated};
+use super::{Client, ConnectError, Inbound, Launcher, Seated};
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, HelloParams, HelloResult, OpenParams, ServerMessage,
     ServerResult,
@@ -139,7 +139,7 @@ impl Client {
         while let Some(mut client) = Self::dial(&target.socket)? {
             if let Greeting::Answered(daemon) = client.greet(&target.version, HELLO_PATIENCE)? {
                 let standing = Standing::of(&daemon, &target.version)?;
-                return Self::seat(client, standing, daemon.version, open, false, true).map(Some);
+                return Self::seat(client, standing, daemon.version, open, false).map(Some);
             }
             if started.elapsed() >= target.patience {
                 return Err(ConnectError::Hello("the connection closed".into()));
@@ -177,18 +177,16 @@ impl Client {
             return Err(ConnectError::Hello("the connection closed".into()));
         };
         let standing = Standing::of(&daemon, version)?;
-        Self::seat(client, standing, daemon.version, open, false, true)
+        Self::seat(client, standing, daemon.version, open, false)
     }
 
-    /// Opens the Session `open` names on a greeted `client` and attaches to it, loading every
-    /// Subagent it lists when `load_subagents` is set.
+    /// Opens the Session `open` names on a greeted `client` and attaches to it.
     pub(super) fn seat(
         mut client: Self,
         standing: Standing,
         daemon_version: Version,
         open: &OpenParams,
         plan_reviews: bool,
-        load_subagents: bool,
     ) -> Result<Seated, ConnectError> {
         let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
             return Err(ConnectError::Open(
@@ -199,24 +197,13 @@ impl Client {
             plan_reviews,
             session_id: opened.session_id,
         };
-        let Attached {
-            snapshot,
-            subagents,
-        } = if load_subagents {
-            client.attach(attach)?
-        } else {
-            Attached {
-                snapshot: client.attach_listing(attach)?,
-                subagents: Vec::new(),
-            }
-        };
+        let snapshot = client.attach(attach)?;
         Ok(Seated {
             client,
             standing,
             daemon_version,
             opened,
             snapshot,
-            subagents,
         })
     }
 

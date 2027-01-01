@@ -14,11 +14,11 @@ pub use client::{
     Sending, shutdown_daemon,
 };
 pub use follow::{
-    Answer, Attaching, Follow, Gap, Load, Loader, PromptCalls, REASON_GRACE, Replicas, RootLoop,
-    Subagent, UserKey, Waiting, Work, busy_session, running,
+    Answer, Follow, Gap, PromptCalls, REASON_GRACE, Replicas, RootLoop, Subagent, UserKey, Waiting,
+    Work, busy_session, running,
 };
 pub use protocol::{
-    AttachParams, Attached, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
+    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
     GitParams, HelloParams, HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES,
     MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError,
     SandboxBackend, SandboxStatus, SendError, ServerError, ServerMessage, ServerResult,

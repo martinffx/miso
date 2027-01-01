@@ -19,6 +19,10 @@ impl Owner {
     /// Called after the updates, which share the editor's queue, so it has seen a call before it
     /// is asked.
     pub(super) fn sync_requests(&mut self) {
+        // Nothing is asked before the call that opened the thread is answered.
+        if self.answering.is_some() {
+            return;
+        }
         let waiting = self.follow.replicas().waiting();
         self.requests.withdraw_settled(&waiting);
         let Some(feed) = self.feed.upgrade() else {

@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::waiting::Waiting;
 use crate::protocol::{ChildSnapshot, ListedState, Snapshot, Unfollowable, Update};
 use miso_core::identity::Same;
+use miso_core::protocol::RequestId;
 use miso_core::provider::types::ProviderPause;
 use miso_core::replica::{NeedsAttach, Replica};
 use miso_core::session_log::Seq;
@@ -39,14 +40,46 @@ pub enum Gap {
     Fold(#[from] NeedsAttach),
 }
 
-/// A Subagent, folded from its own feed.
+/// A Subagent the root has listed or announced.
 struct Child {
     id: Uuid,
-    /// As the root announced it, or its Snapshot listed it.
+    /// The Assignment the root last listed or announced for it.
+    assignment: u32,
+    /// How it ended, once the list, the root or its Snapshot has said.
+    outcome: Option<RunOutcome>,
+    held: Held,
+}
+
+/// What the Client holds of a Subagent's Session.
+enum Held {
+    /// Named by the root alone. Nothing of it is folded: the Daemon sends nothing of one that was
+    /// not asked for, and anything still on its way is older than a later answer. `stale` is the
+    /// copy from before the Client attached again, shown until an answer replaces it.
+    Listed { stale: Option<Box<Loaded>> },
+    /// `subagent` is out under `ask`. Updates that arrive before the answer are older than it.
+    Loading {
+        ask: RequestId,
+        stale: Option<Box<Loaded>>,
+    },
+    /// Its updates are folded. One the root has just announced is still filling: the Daemon
+    /// joins it without being asked, and its first lines build the Session.
+    Loaded(Box<Loaded>),
+}
+
+/// A Subagent's Session, folded from its own feed.
+struct Loaded {
     delegation: DelegationMetadata,
     replica: Replica,
-    /// How it ended, once the root has said so or its Snapshot showed.
-    outcome: Option<RunOutcome>,
+}
+
+impl Held {
+    /// The copy the Client shows, if it has one.
+    fn copy(&self) -> Option<&Loaded> {
+        match self {
+            Self::Listed { stale } | Self::Loading { stale, .. } => stale.as_deref(),
+            Self::Loaded(loaded) => Some(loaded),
+        }
+    }
 }
 
 /// A Subagent as the Client shows it.
@@ -69,13 +102,14 @@ pub struct Replicas {
     /// The Subagents the root's Session already named when it was opened. A loaded Session can
     /// name an old one whose log the Snapshot does not hold, which this Client never sees.
     named: HashSet<Uuid>,
-    /// The Subagents the Client follows, in the order they were seen.
+    /// The Subagents listed or announced, in the order they were seen.
     children: Vec<Child>,
 }
 
 impl Replicas {
     /// The Sessions of a Snapshot, with its Live Changes applied. The Subagents it lists are known
-    /// from the list alone: each one's Session arrives later (`load`).
+    /// from the list alone: each one's Session arrives when it is asked for (`ask_running`,
+    /// `ask_finished`).
     pub fn new(snapshot: Snapshot) -> Self {
         let Snapshot {
             seq,
@@ -92,6 +126,7 @@ impl Replicas {
         let imported = imported_results(&session);
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
+        let mut children = Vec::new();
         for listed in subagents {
             seen.insert(listed.session_id);
             // A list can be ahead of the root: a Subagent whose Assignment the root has already
@@ -100,6 +135,15 @@ impl Replicas {
             if matches!(listed.state, ListedState::Running { .. }) && !ended {
                 unfinished.insert(listed.session_id);
             }
+            children.push(Child {
+                id: listed.session_id,
+                assignment: listed.assignment_number,
+                outcome: match listed.state {
+                    ListedState::Ended { outcome } => Some(outcome),
+                    ListedState::Running { .. } => None,
+                },
+                held: Held::Listed { stale: None },
+            });
         }
         Self {
             root_id: session.id(),
@@ -107,13 +151,117 @@ impl Replicas {
             named: spawned(&session).collect(),
             root: Replica::new(seq, session),
             unfinished,
-            children: Vec::new(),
+            children,
         }
     }
 
-    /// Follows `child`, a Subagent's Session the Client asked for: the assignment it is on, and how
-    /// its own log has it. A Subagent whose Session the Client already holds is replaced by this
-    /// one, which is newer.
+    /// Asks for each running Subagent that is not already on its way, and returns the request id
+    /// and Subagent of each `subagent` call to send. Call it only after attaching: one announced
+    /// later is joined by the Daemon unasked.
+    pub fn ask_running(&mut self) -> Vec<(RequestId, Uuid)> {
+        let unfinished = &self.unfinished;
+        self.children
+            .iter_mut()
+            .filter(|child| unfinished.contains(&child.id))
+            .filter(|child| matches!(child.held, Held::Listed { .. }))
+            .filter_map(|child| child.ask().map(|ask| (ask, child.id)))
+            .collect()
+    }
+
+    /// Asks for Subagent `id`, which has finished: the request id of the `subagent` call to send,
+    /// or `None` when it runs or is already on its way.
+    pub fn ask_finished(&mut self, id: Uuid) -> Option<RequestId> {
+        if self.unfinished.contains(&id) {
+            return None;
+        }
+        self.child_mut(id)?.ask()
+    }
+
+    /// The listed Subagents that have finished, in the order they were seen.
+    pub fn ended(&self) -> Vec<Uuid> {
+        self.children
+            .iter()
+            .map(|child| child.id)
+            .filter(|id| !self.unfinished.contains(id))
+            .collect()
+    }
+
+    /// The Subagents of which the Client holds nothing and has asked for nothing.
+    pub fn listed_only(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.children
+            .iter()
+            .filter(|child| matches!(child.held, Held::Listed { stale: None }))
+            .map(|child| child.id)
+    }
+
+    /// Whether a `subagent` call waits for its answer.
+    pub fn is_loading(&self) -> bool {
+        self.children
+            .iter()
+            .any(|child| matches!(child.held, Held::Loading { .. }))
+    }
+
+    /// The Daemon answered the `subagent` call `ask`. Whether it was one this waits on.
+    pub fn answered(&mut self, ask: RequestId, snapshot: ChildSnapshot) -> bool {
+        let Some(id) = self.asked(ask) else {
+            return false;
+        };
+        if snapshot.session_id == id {
+            self.load(snapshot);
+        }
+        // An answer that is not that Subagent's Session leaves it listed.
+        if self.asked(ask).is_some() {
+            self.unload(id);
+        }
+        true
+    }
+
+    /// The Daemon would not load what `ask` asked for, which stays listed: its id, or `None` when
+    /// `ask` is not one this waits on.
+    pub fn refused(&mut self, ask: RequestId) -> Option<Uuid> {
+        let id = self.asked(ask)?;
+        self.unload(id);
+        Some(id)
+    }
+
+    /// Drops the Session of each loaded Subagent that has finished, which stays listed, and
+    /// returns their ids.
+    pub fn unload_finished(&mut self) -> Vec<Uuid> {
+        let unfinished = &self.unfinished;
+        self.children
+            .iter_mut()
+            .filter(|child| {
+                matches!(child.held, Held::Loaded(_)) && !unfinished.contains(&child.id)
+            })
+            .map(|child| {
+                child.held = Held::Listed { stale: None };
+                child.id
+            })
+            .collect()
+    }
+
+    /// Leaves Subagent `id` listed, with nothing held.
+    fn unload(&mut self, id: Uuid) {
+        if let Some(child) = self.child_mut(id) {
+            child.held = Held::Listed { stale: None };
+        }
+    }
+
+    /// The Subagent asked for under `ask`.
+    fn asked(&self, ask: RequestId) -> Option<Uuid> {
+        self.children
+            .iter()
+            .find(|child| matches!(child.held, Held::Loading { ask: out, .. } if out == ask))
+            .map(|child| child.id)
+    }
+
+    fn child_mut(&mut self, id: Uuid) -> Option<&mut Child> {
+        self.children.iter_mut().find(|child| child.id == id)
+    }
+
+    /// Follows `child`, a Subagent's Session as the Daemon answered it: the assignment it is on,
+    /// and how its own log has it. A Subagent whose Session the Client already holds is replaced
+    /// by this one, which is newer.
     pub fn load(&mut self, child: ChildSnapshot) {
         let ChildSnapshot {
             session_id,
@@ -129,19 +277,27 @@ impl Replicas {
             return;
         };
         self.seen.insert(session_id);
-        let loaded = Child {
-            id: session_id,
-            outcome: delegation.outcome().cloned(),
+        let assignment = delegation.assignment_number();
+        let outcome = delegation.outcome().cloned();
+        let running = self.unfinished.contains(&session_id);
+        let held = Held::Loaded(Box::new(Loaded {
             delegation,
             replica: Replica::new(seq, session),
-        };
-        match self
-            .children
-            .iter_mut()
-            .find(|child| child.id == session_id)
-        {
-            Some(held) => *held = loaded,
-            None => self.children.push(loaded),
+        }));
+        match self.child_mut(session_id) {
+            Some(child) => {
+                // A log can be behind the root, which has told how an ended one did.
+                if running || outcome.is_some() {
+                    child.outcome = outcome;
+                }
+                child.held = held;
+            }
+            None => self.children.push(Child {
+                id: session_id,
+                assignment,
+                outcome,
+                held,
+            }),
         }
     }
 
@@ -159,6 +315,19 @@ impl Replicas {
     /// `Follow` takes a fresh Snapshot, so that the prompts are matched to it after this.
     pub(crate) fn reattach(&mut self, snapshot: Snapshot) {
         let mut next = Self::new(snapshot);
+        // A running one's copy stays until its answer replaces it, so that what waits on the user
+        // in it does not come and go.
+        for child in &mut next.children {
+            if next.unfinished.contains(&child.id)
+                && let Some(old) = self.child_mut(child.id)
+            {
+                let stale = match std::mem::replace(&mut old.held, Held::Listed { stale: None }) {
+                    Held::Loaded(copy) => Some(copy),
+                    Held::Listed { stale } | Held::Loading { stale, .. } => stale,
+                };
+                child.held = Held::Listed { stale };
+            }
+        }
         next.named = std::mem::take(&mut self.named);
         next.seen.extend(self.seen.drain());
         *self = next;
@@ -172,9 +341,19 @@ impl Replicas {
         self.subagents_unfinished_besides(&HashSet::new())
     }
 
-    /// As `subagents_unfinished`, not counting the Subagents in `others`.
+    /// As `subagents_unfinished`, not counting the Subagents in `others`. One whose Session is
+    /// still on the way counts, ended or not, so that what it holds is shown first.
     pub fn subagents_unfinished_besides(&self, others: &HashSet<Uuid>) -> bool {
-        !self.unfinished.is_subset(others) || self.unannounced_spawn()
+        !self.unfinished.is_subset(others)
+            || self.unannounced_spawn()
+            || self.children.iter().any(|child| {
+                matches!(child.held, Held::Loading { .. }) && !others.contains(&child.id)
+            })
+    }
+
+    /// The Subagents that have not ended, loaded or not.
+    pub fn unfinished(&self) -> &HashSet<Uuid> {
+        &self.unfinished
     }
 
     /// Whether a `subagent` call that settled in this Client's time names a Subagent the root
@@ -188,17 +367,27 @@ impl Replicas {
         })
     }
 
-    /// The Subagents, which the Client shows however they ended, in the order they were seen.
+    /// The Subagents whose Session the Client holds, which it shows however they ended, in the
+    /// order they were seen.
     pub fn subagents(&self) -> impl Iterator<Item = Subagent<'_>> {
-        self.children.iter().map(|child| Subagent {
-            id: child.id,
-            delegation: &child.delegation,
-            session: child.replica.session(),
-            work: if self.unfinished.contains(&child.id) {
-                Work::Running
-            } else {
-                Work::Idle(child.outcome.as_ref())
-            },
+        self.children.iter().filter_map(|child| {
+            let running = self.unfinished.contains(&child.id);
+            // An old copy of one that has since ended would be shown as ended without what it did
+            // last, so it waits for the answer.
+            let copy = match &child.held {
+                Held::Loaded(copy) => copy,
+                held => held.copy().filter(|_| running)?,
+            };
+            Some(Subagent {
+                id: child.id,
+                delegation: &copy.delegation,
+                session: copy.replica.session(),
+                work: if running {
+                    Work::Running
+                } else {
+                    Work::Idle(child.outcome.as_ref())
+                },
+            })
         })
     }
 
@@ -209,7 +398,8 @@ impl Replicas {
             .children
             .iter()
             .filter(|child| self.unfinished.contains(&child.id))
-            .map(|child| child.replica.session())
+            .filter_map(|child| child.held.copy())
+            .map(|copy| copy.replica.session())
             .collect();
         Waiting::new(self.root(), children)
     }
@@ -237,7 +427,7 @@ impl Replicas {
     }
 
     fn apply_to_child(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
-        let Some(child) = self.children.iter_mut().find(|child| child.id == id) else {
+        let Some(Held::Loaded(child)) = self.child_mut(id).map(|child| &mut child.held) else {
             return Ok(false);
         };
         // A feed that closes is told by the root's `ChildEnded`.
@@ -260,22 +450,47 @@ impl Replicas {
                 delegation,
             } => {
                 self.seen.insert(*session_id);
-                let newly_listed = if let Some(child) = self
-                    .children
-                    .iter_mut()
-                    .find(|child| child.id == *session_id)
-                {
-                    child.delegation = delegation.clone();
-                    false
-                } else {
-                    // Its feed follows with a `Created` line that fills in the whole Session.
-                    self.children.push(Child {
-                        id: *session_id,
+                let assignment = delegation.assignment_number();
+                // Its feed follows with a `Created` line that fills in the whole Session.
+                let joined = || {
+                    Held::Loaded(Box::new(Loaded {
                         delegation: delegation.clone(),
                         replica: Replica::new(0, Session::default()),
-                        outcome: None,
-                    });
-                    true
+                    }))
+                };
+                let newly_listed = match self.child_mut(*session_id) {
+                    Some(child) => {
+                        child.assignment = assignment;
+                        match std::mem::replace(&mut child.held, Held::Listed { stale: None }) {
+                            Held::Listed { stale: None } => {
+                                child.held = joined();
+                                true
+                            }
+                            // The join sends every line, of which the copy takes the later ones.
+                            Held::Listed {
+                                stale: Some(mut copy),
+                            }
+                            | Held::Loaded(mut copy) => {
+                                copy.delegation = delegation.clone();
+                                child.held = Held::Loaded(copy);
+                                false
+                            }
+                            // The answer is newer than what the Daemon joins it with.
+                            loading @ Held::Loading { .. } => {
+                                child.held = loading;
+                                false
+                            }
+                        }
+                    }
+                    None => {
+                        self.children.push(Child {
+                            id: *session_id,
+                            assignment,
+                            outcome: None,
+                            held: joined(),
+                        });
+                        true
+                    }
                 };
                 self.unfinished.insert(*session_id) || newly_listed
             }
@@ -286,27 +501,30 @@ impl Replicas {
             } => {
                 self.seen.insert(*session_id);
                 let mut changed = false;
-                if let Some(child) = self
-                    .children
-                    .iter_mut()
-                    .find(|child| child.id == *session_id)
-                {
-                    // A snapshot can be ahead of the end. A failed write can leave the log
-                    // behind it, in which case the end still retires the follow.
-                    if let Some((number, details)) = context_breakdown {
-                        let listed = child.replica.session();
-                        let folded = listed
-                            .delegation()
-                            .map(DelegationMetadata::assignment_number);
-                        if folded.is_some_and(|n| n > *number) {
-                            return false;
-                        }
-                        if folded == Some(*number) && listed.live().context_breakdown().is_none() {
-                            let mut session = listed.clone();
-                            session.live_mut().set_context_breakdown(details.clone());
-                            child.replica = Replica::new(child.replica.seq(), session);
-                            changed = true;
-                        }
+                if let Some(child) = self.child_mut(*session_id) {
+                    let listed = child.assignment;
+                    let folded = child
+                        .held
+                        .copy()
+                        .and_then(|copy| copy.replica.session().delegation())
+                        .map(DelegationMetadata::assignment_number);
+                    // A report names the Assignment that ended; without one it is the one the
+                    // root last told of. A copy can be ahead of an old end, which retires
+                    // nothing. A failed write can leave its log behind, in which case the end
+                    // still retires the follow.
+                    let ended = context_breakdown.as_ref().map_or(listed, |(n, _)| *n);
+                    if ended < listed.max(folded.unwrap_or(0)) {
+                        return false;
+                    }
+                    if let Some((number, details)) = context_breakdown
+                        && let Held::Loaded(copy) = &mut child.held
+                        && folded == Some(*number)
+                        && copy.replica.session().live().context_breakdown().is_none()
+                    {
+                        let mut session = copy.replica.session().clone();
+                        session.live_mut().set_context_breakdown(details.clone());
+                        copy.replica = Replica::new(copy.replica.seq(), session);
+                        changed = true;
                     }
                     child.outcome = Some(outcome.clone());
                 }
@@ -322,6 +540,23 @@ impl Replicas {
             | LiveChange::TurnOutput(_)
             | LiveChange::ProviderPause(_) => false,
         }
+    }
+}
+
+impl Child {
+    /// Marks the Subagent asked for, and returns the request id; `None` if it is already.
+    fn ask(&mut self) -> Option<RequestId> {
+        let stale = match std::mem::replace(&mut self.held, Held::Listed { stale: None }) {
+            Held::Listed { stale } => stale,
+            Held::Loaded(copy) => Some(copy),
+            loading @ Held::Loading { .. } => {
+                self.held = loading;
+                return None;
+            }
+        };
+        let ask = RequestId::new_v4();
+        self.held = Held::Loading { ask, stale };
+        Some(ask)
     }
 }
 
