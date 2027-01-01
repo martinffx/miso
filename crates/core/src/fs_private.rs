@@ -167,7 +167,7 @@ pub fn absolute(path: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 /// Miso's state directory, as the environment gives it.
-pub(crate) fn state_dir() -> PathBuf {
+pub fn state_dir() -> PathBuf {
     state_dir_from(
         std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
