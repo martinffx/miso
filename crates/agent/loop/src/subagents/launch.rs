@@ -7,6 +7,7 @@ use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
 use crate::agent_loop::{accept_message, queue_message};
 use crate::child_settings::ChildSettings;
 use crate::command::Command;
+use miso_core::acp::AcpClient;
 use miso_core::definitions::AgentCatalog;
 use miso_core::identity::Same;
 use miso_core::protocol::{AgentError, Message, ReplySender, Sender};
@@ -14,7 +15,7 @@ use miso_core::provider::trait_def::Provider;
 use miso_core::providers::SharedProviders;
 use miso_core::replica::Replica;
 use miso_core::types::event::{Rejection, SessionDraft};
-use miso_core::types::{RunOutcome, Session};
+use miso_core::types::{LiveChange, RunOutcome, Session};
 use miso_session::LiveSession;
 use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use std::pin::Pin;
@@ -33,6 +34,42 @@ pub(super) struct LaunchWiring<P> {
     pub(super) flushers: ChildFlushers,
 }
 
+enum Driver<P> {
+    Native(P),
+    Acp {
+        client: Box<dyn AcpClient>,
+        prompt: String,
+    },
+}
+
+impl<P> LaunchWiring<P> {
+    async fn start(
+        &self,
+        settings: &ChildSettings,
+        session: &Session,
+    ) -> Result<Driver<P>, AgentError> {
+        let model = &settings.call_settings.model;
+        let config = &self.config;
+        let Some(start) = self.providers.start_acp_child(
+            model,
+            config.store.origin().workspace_root(),
+            &config.env,
+        ) else {
+            return Ok(Driver::Native(self.providers.get(model.provider()).await?));
+        };
+        let child = session.delegation().expect("launching a delegated Session");
+        let definition = config
+            .catalog
+            .get(&child.definition)
+            .ok_or_else(|| AgentError::Config("Subagent definition missing".into()))?;
+        let prompt = settings.external_prompt(definition, &child.assignment.text)?;
+        Ok(Driver::Acp {
+            client: start.await?,
+            prompt,
+        })
+    }
+}
+
 pub(super) async fn launch<P>(
     session: Session,
     receipt: SpawnReceipt,
@@ -49,13 +86,31 @@ where
         biased;
         _ = reply.closed() => return End::Gone,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return End::Gone; }
-        result = wiring.providers.get(settings.call_settings.model.provider()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error.into())); return End::Gone; } }
+        result = wiring.start(&settings, &session) => match result {
+            Ok(driver) => driver,
+            Err(error) => { let _ = reply.send(Err(error)); return End::Gone; }
+        }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
     // Logged from the start, so a crash before its first call still says which Mode it runs in.
     let mut first_session = SessionDraft::new(session);
+    if let Driver::Acp { client, .. } = &provider {
+        let conversation = client.conversation();
+        if let Err(error) = first_session.apply_decider(|s| {
+            s.bind_acp(
+                settings.call_settings.model.provider(),
+                conversation.session_id.clone(),
+            )
+        }) {
+            let _ = reply.send(Err(AgentError::Other(error.to_string())));
+            return End::Gone;
+        }
+        first_session.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+            conversation.capabilities.clone(),
+        ))));
+    }
     first_session.apply_certain_decider(|s| s.record_mode(settings.mode.id()));
     let (first_session, _, _) = first_session.into_parts();
     let store = wiring.config.store.clone();
@@ -180,7 +235,16 @@ where
     handoff.servicing.store(true, Ordering::SeqCst);
     messages.settle(Ok(()));
     End::Ended(Box::new(
-        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+        run_loop(
+            live,
+            feed,
+            Driver::Native(provider),
+            settings,
+            commands,
+            handoff,
+            &wiring,
+        )
+        .await,
     ))
 }
 
@@ -236,7 +300,16 @@ where
     };
     handoff.servicing.store(true, Ordering::SeqCst);
     End::Ended(Box::new(
-        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+        run_loop(
+            live,
+            feed,
+            Driver::Native(provider),
+            settings,
+            commands,
+            handoff,
+            &wiring,
+        )
+        .await,
     ))
 }
 
@@ -330,7 +403,7 @@ fn open_assignment(
 async fn run_loop<P>(
     live: LiveSession,
     feed: FeedHandle,
-    provider: P,
+    provider: Driver<P>,
     settings: ChildSettings,
     commands: mpsc::UnboundedReceiver<Command>,
     handoff: ChildHandoff,
@@ -352,8 +425,12 @@ where
         .map(|child| child.into_auto_approval(Arc::clone(&wiring.providers)));
     // Boxed and typed, which keeps the compiler's `Send` proof of the coordinator's tasks within
     // its recursion limit.
-    let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> =
-        Box::pin(crate::agent_loop::child_task_with_handoff(
+    let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> = match provider
+    {
+        Driver::Acp { client, prompt } => Box::pin(crate::agent_loop::external_child(
+            commands, client, live, prompt, handoff,
+        )),
+        Driver::Native(provider) => Box::pin(crate::agent_loop::child_task_with_handoff(
             commands,
             provider,
             live,
@@ -367,7 +444,8 @@ where
             auto_approval,
             config.env.clone(),
             Some(Arc::clone(&config.catalog)),
-        ));
+        )),
+    };
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.
     let mut follower = ChildFollower::attach(feed).await;

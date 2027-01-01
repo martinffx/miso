@@ -35,7 +35,9 @@ use active_choice::{ActiveChoice, Change, SwitchWait};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use child_run::child_task;
 use child_run::{ChildRun, child_action_allowed};
-pub(crate) use child_run::{accept_message, child_task_with_handoff, queue_message};
+pub(crate) use child_run::{
+    accept_message, child_task_with_handoff, external_child, queue_message,
+};
 use command::dispatch_command;
 use config_saves::SaveQueue;
 pub use mcp_servers::McpServers;

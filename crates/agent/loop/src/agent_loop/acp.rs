@@ -148,7 +148,7 @@ async fn drive<P>(
                 *client = Err("Cannot send an ACP prompt until the Session is saved".into());
                 continue;
             }
-            let result = prompt(live, agent.as_ref(), text, skills, commands, close).await;
+            let result = prompt(live, agent.as_ref(), text, skills, commands, close, None).await;
             if !live.session().live().external_permissions().is_empty() {
                 live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
             }
@@ -183,18 +183,19 @@ async fn drive<P>(
     Ok(())
 }
 
-enum End {
+pub(super) enum End {
     Finished,
     Stopped { shutdown: bool, settled: bool },
 }
 
-async fn prompt(
+pub(super) async fn prompt(
     live: &mut LiveSession,
     agent: &dyn AcpClient,
     text: String,
     skills: &SkillCatalog,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     close: &mut Option<RootClose>,
+    handoff: Option<&crate::subagents::ChildHandoff>,
 ) -> Result<End, String> {
     let (tx, mut rx) = mpsc::channel(32);
     let response = agent.prompt(text, tx);
@@ -211,6 +212,10 @@ async fn prompt(
                 result = &mut response => break result,
                 cmd = commands.recv() => {
                     let routed = match cmd {
+                        Some(delivery @ Command::Deliver(_)) if handoff.is_some() => {
+                            super::root_subagents::answer_drained(delivery, live, handoff);
+                            continue;
+                        }
                         Some(cmd) => route_command(None, skills, cmd, live).await,
                         None => Some(Routed::Shutdown),
                     };
