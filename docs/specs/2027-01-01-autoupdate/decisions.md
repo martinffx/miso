@@ -38,3 +38,10 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Answer:** A thread remembers what it showed before the first drop until it is back to it, and holds the editor's input until its restore requests are answered; Stop ends that wait. A Cancel that the daemon never answered is sent again, for the turn it named if a prompt followed it. `crates/daemon/client/src/follow.rs` and `follow/prompt.rs` gain that resend.
 - **Why:** A second drop could run a prompt typed in Plan Mode in Code Mode, and a Stop pressed during a restart was lost.
 - **Source:** `feat/autoupdate-clients`, batch 1 review
+
+## T6: what the relaunch holds for, and what it hands over
+
+- **Answer:** A relaunch also waits while a submitted prompt is unanswered. The Config Prompt does not hold it. A TUI refused as too old counts the version on disk as the one tried. The handover also carries the folder a new Session opens in. The rule for what a reload loses is shared with `miso acp` in `crates/daemon/client/src/restore.rs`.
+- **Why:** A submitted prompt's text is still in the draft until it is accepted, so it would come back unsent and could be sent twice. The design names only questions, approvals and plan reviews. A refusal does not say the daemon's version. The printed command must work from any folder.
+- **Also touched:** `realm.rs`, `realm/crash.rs`, `crates/ui/app/Cargo.toml`, `src/app/remote/tests.rs`, for wiring.
+- **Source:** `feat/autoupdate-clients`, batch 2

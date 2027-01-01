@@ -6,6 +6,7 @@ mod frame_clock;
 mod git_probe;
 mod herdr_status;
 pub(crate) mod layout;
+mod relaunch;
 mod run;
 mod steps;
 #[cfg(test)]
@@ -14,5 +15,6 @@ mod terminal;
 
 pub use crash::{CrashReports, flush_log_with};
 pub use herdr_status::clear_if_herdr;
+pub use relaunch::{Handover, Relaunch, Restored};
 pub(crate) use run::Runtime;
 pub use terminal::restore_terminal_modes;

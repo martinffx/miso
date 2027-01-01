@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use super::app;
 use super::clipboard;
 use super::editor::ExternalEditor;
+use super::relaunch::Relauncher;
 use super::steps;
 use crate::realm::frame_clock::FrameBusy;
 use crate::realm::git_probe::ProbeSchedule;
@@ -56,13 +57,13 @@ const FRAME_INTERVAL: Duration = Duration::from_nanos(8_333_333);
 const PHASE_PERIOD: Duration = Duration::from_millis(250);
 
 pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
-    app: RealmApp,
-    terminal: Option<T>,
+    pub(super) app: RealmApp,
+    pub(super) terminal: Option<T>,
     /// The seam to the Agent: the Session it publishes (the root Session comes from here,
     /// never from events) and the Commands sent to it.
-    agent: Shared<AgentStore>,
+    pub(super) agent: Shared<AgentStore>,
     /// Shared UI facts; the terminal size is read into it once per frame.
-    ui: Shared<UiStore>,
+    pub(super) ui: Shared<UiStore>,
     #[cfg(test)]
     publisher: Option<miso_ui_store::test_support::LiveFixture>,
     /// The root the last `observe_session` applied: what each named step compares the new root
@@ -72,7 +73,7 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     reported: Option<ProgramStatus>,
     /// The draft, its cursor and Composer History; the Composer edits it and the frame steps write
     /// it for restorations and the pickers.
-    composer_store: Shared<ComposerStore>,
+    pub(super) composer_store: Shared<ComposerStore>,
     /// What the Session says about the turn, scanned once per root and shared with the Activity
     /// Row. The turn summary itself is derived (`store::turn`); its history lives in the UI Store.
     session_turn: Shared<SessionTurnMemo>,
@@ -91,8 +92,10 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     frame_busy: FrameBusy,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// What replaces this process with another build of Miso; none in a Runtime that cannot.
+    pub(super) relauncher: Option<Relauncher>,
     /// Kept from frame to frame: the editor resolved at start and the input gate it closes.
-    editor: Option<ExternalEditor>,
+    pub(super) editor: Option<ExternalEditor>,
     selection_metadata: StartupSelectionMetadata,
     startup_banner_inserted: bool,
 }
@@ -141,7 +144,7 @@ impl<T: MisoTerminal> Runtime<T> {
         (self.clock)()
     }
 
-    fn quit(&self) -> bool {
+    pub(super) fn quit(&self) -> bool {
         self.ui.borrow().select(quit)
     }
 
@@ -441,7 +444,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// One polled event: its messages, then the probe and the keyboard once. A key may have
     /// written a summary (Ctrl-C) without sending a message, and a no-message event may still
     /// have moved the Screen.
-    fn handle_event(&mut self, _messages: Vec<UiMsg>) {
+    pub(super) fn handle_event(&mut self, _messages: Vec<UiMsg>) {
         self.probe_when_work_ends();
         self.focus_keys(false);
     }
@@ -522,6 +525,7 @@ impl<T: MisoTerminal> Runtime<T> {
         self.insert_startup_banner_once();
         self.request_git_probe();
         self.draw_frame()?;
+        self.finish_takeover();
 
         while !self.quit() {
             if self
@@ -538,6 +542,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 .map_err(|err| io::Error::other(err.to_string()))?;
             self.frame_or_wake(messages)?;
             self.open_editor()?;
+            self.relaunch_step()?;
         }
 
         Ok(())

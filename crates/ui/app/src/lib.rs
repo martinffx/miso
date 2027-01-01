@@ -15,6 +15,7 @@ mod realm;
 pub use miso_ui_components::exit_summary;
 pub use miso_ui_views::{LoadWarning, StartupSelectionMetadata, picker_model_name};
 pub use realm::{CrashReports, clear_if_herdr, flush_log_with, restore_terminal_modes};
+pub use realm::{Handover, Relaunch, Restored};
 
 /// What a run of the UI is given besides the Agent Store.
 pub struct Options {
@@ -25,6 +26,8 @@ pub struct Options {
     pub catalog: Arc<AgentCatalog>,
     /// Set from outside to quit the UI, even with an unsent draft.
     pub quit: Arc<AtomicBool>,
+    /// What lets the UI replace itself with another build; none where it cannot.
+    pub relaunch: Option<Relaunch>,
 }
 
 /// What there is to print once the terminal is restored, in this order.
@@ -45,10 +48,14 @@ pub fn run(agent: AgentStore, options: Options) -> io::Result<AtQuit> {
         selection_metadata,
         catalog,
         quit,
+        relaunch,
     } = options;
     let mut runtime = realm::Runtime::new_with_io(agent, theme, selection_metadata)?;
     runtime.set_agent_catalog(catalog);
     runtime.set_external_quit(quit);
+    if let Some(relaunch) = relaunch {
+        runtime.set_relaunch(relaunch);
+    }
     runtime.run()?;
     Ok(AtQuit {
         transcript: runtime.exit_transcript(),

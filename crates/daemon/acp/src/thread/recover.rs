@@ -26,7 +26,7 @@ use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
 };
 use miso_client::{Client as Daemon, ConnectError, Patience, Receiving, Reopening, Seated};
-use miso_client::{Gap, RootLoop, Target};
+use miso_client::{Gap, RootLoop, Target, reload_lost_mode, reload_lost_model};
 use miso_core::config::ModelId;
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::protocol::{Action, RequestId};
@@ -321,16 +321,7 @@ impl Owner {
             return;
         };
         let root = self.follow.replicas().root();
-        let given = root.live().mode();
-        // A root whose loop has not yet said its Mode is about to open in the configured one.
-        let reloaded = given.is_empty()
-            || root
-                .live()
-                .config()
-                .is_none_or(|config| given == config.saved.mode);
-        let stands = !reloaded
-            || root.logged_mode() != shown.logged.as_deref()
-            || root.has_work_to_continue();
+        let stands = !reload_lost_mode(root, &shown.id, shown.logged.as_deref());
         let exists = modes.iter().any(|mode| mode.id == shown.id);
         if !stands && !exists {
             tracing::info!(mode = shown.id, session = %self.id, "the mode no longer exists");
@@ -350,11 +341,7 @@ impl Owner {
             return;
         };
         let root = self.follow.replicas().root();
-        let reloaded = root.is_root_without_turns()
-            && root.live().config().is_none_or(|config| {
-                stored_model(root).is_some_and(|given| *given == config.effective_model())
-            });
-        if !reloaded {
+        if !reload_lost_model(root, shown) {
             self.restore.forget(Part::Model);
             return;
         }

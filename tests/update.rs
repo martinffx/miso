@@ -10,6 +10,8 @@
 mod harness;
 #[path = "update/pty.rs"]
 mod pty;
+#[path = "update/relaunch.rs"]
+mod relaunch;
 
 use harness::{Conn, Home, WAIT};
 use pty::Pty;

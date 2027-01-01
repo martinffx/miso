@@ -278,6 +278,32 @@ impl AgentStore {
         self.remote.shutdown()
     }
 
+    /// Takes what the last reconnect reached, if one was made since the last call.
+    pub fn take_reached(&mut self) -> Option<remote::Reached> {
+        self.remote.take_reached()
+    }
+
+    /// Ends the store after a Daemon refused this build as too old, as any other failed
+    /// reconnect does. Nothing happens otherwise.
+    pub fn give_up(&mut self) {
+        self.remote.give_up();
+    }
+
+    /// The Mode, and for a Session with no turns the Model, that a Miso taking over is to show.
+    pub fn shown_settings(&self) -> remote::ShownSettings {
+        self.remote.shown_settings()
+    }
+
+    /// Asks for what `shown` names, where the reload of the Session lost it.
+    pub fn restore_settings(&mut self, shown: remote::ShownSettings) {
+        self.remote.restore_settings(shown);
+    }
+
+    /// The root Session to open again, none for one with no turns, which has no log.
+    pub fn reopen_id(&self) -> Option<Uuid> {
+        self.remote.reopen_id()
+    }
+
     /// Takes the notice the Daemon left for the UI, if any.
     pub fn take_notice(&mut self) -> Option<crate::turn::TurnSummary> {
         self.remote.take_notice()

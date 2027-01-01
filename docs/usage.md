@@ -54,7 +54,7 @@ with it, then the rest.
 | `/clear` | Start a fresh Session |
 | `/quit` | Exit Miso |
 | `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise). Unfinished work [continues](#after-a-restart-or-crash) when the daemon next starts |
-| `/restart` | Restart the daemon on this build (daemon build only) |
+| `/restart` | Restart the daemon on the installed build; the terminal [moves to it](#after-an-update), keeping your drafts |
 | `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
@@ -432,6 +432,25 @@ editor using it. The daemon exits five minutes after its work ends, and each new
 
 `miso -p` and `miso acp` do not ask. They fail and tell you to run `miso` in a
 terminal.
+
+An open terminal moves to the new build by itself when it reconnects to a daemon
+of another build, as after `/restart`, or to one that is too old to accept it. It
+keeps your unsent drafts (a Subagent's too), each cursor, the Composer history,
+the Session and the Mode, and a Session with no turns keeps its model. Open panels
+close and the transcript returns to the bottom. It then reads
+`Updated to miso X.Y.Z`. Flags such as `--yolo` are not carried over.
+
+The move waits while a question, an approval or a plan review is on screen, and
+while a prompt you sent has not been answered, unless the daemon no longer accepts
+this build. If the new binary cannot run, the drafts cannot be saved or it cannot
+be started, the terminal stays as it is and says why.
+
+If the new `miso` starts and then fails, for example on a bad `miso.toml`, your
+drafts are kept and it prints the command that brings them back:
+
+```bash
+miso --relaunched <file>
+```
 
 ## One prompt from the shell
 

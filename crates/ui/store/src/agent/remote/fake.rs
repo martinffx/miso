@@ -1,6 +1,6 @@
 //! A fake Daemon connection: a queue of what "arrives" and a record of what was sent.
 
-use super::DaemonConnection;
+use super::{DaemonConnection, Reconnected};
 use miso_client::Inbound;
 use miso_client::{ClientMessage, OpenParams, Snapshot};
 use std::collections::VecDeque;
@@ -13,7 +13,7 @@ struct Wire {
     sent: Vec<ClientMessage>,
     stopped: bool,
     /// What the next reconnects answer, and the opens they were asked for.
-    reconnecting: VecDeque<Result<(Snapshot, Option<semver::Version>), String>>,
+    reconnecting: VecDeque<Reconnected>,
     reopened: Vec<OpenParams>,
 }
 
@@ -36,11 +36,9 @@ impl FakeConnection {
         self.wire().sent.clone()
     }
 
-    /// Makes the next reconnect answer `answer`.
+    /// Makes the next reconnect answer `answer`, on a Daemon of no particular build.
     pub fn reconnects_with(&self, answer: Result<Snapshot, String>) {
-        self.wire()
-            .reconnecting
-            .push_back(answer.map(|snapshot| (snapshot, None)));
+        self.reconnects_with_version(answer, semver::Version::new(0, 0, 0));
     }
 
     /// Makes the next reconnect answer `answer` on a Daemon built as `version`.
@@ -49,9 +47,20 @@ impl FakeConnection {
         answer: Result<Snapshot, String>,
         version: semver::Version,
     ) {
-        self.wire()
-            .reconnecting
-            .push_back(answer.map(|snapshot| (snapshot, Some(version))));
+        let answer = match answer {
+            Ok(snapshot) => Reconnected::Attached {
+                snapshot: Box::new(snapshot),
+                daemon: version,
+            },
+            Err(error) => Reconnected::Failed(io::Error::other(error)),
+        };
+        self.wire().reconnecting.push_back(answer);
+    }
+
+    /// Makes the next reconnect be refused as too old.
+    pub fn refuses_as_too_old(&self) {
+        let refused = Reconnected::TooOld("this miso is too old".into());
+        self.wire().reconnecting.push_back(refused);
     }
 
     /// The opens each reconnect was asked for, oldest first.
@@ -79,15 +88,15 @@ impl DaemonConnection for FakeConnection {
         self.wire().arriving.drain(..).collect()
     }
 
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> Reconnected {
         let mut wire = self.wire();
         wire.reopened.push(open.clone());
         match wire.reconnecting.pop_front() {
             Some(answer) => {
-                wire.stopped = false;
-                answer.map_err(io::Error::other)
+                wire.stopped = !matches!(answer, Reconnected::Attached { .. });
+                answer
             }
-            None => Err(io::ErrorKind::NotConnected.into()),
+            None => Reconnected::Failed(io::ErrorKind::NotConnected.into()),
         }
     }
 }

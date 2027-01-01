@@ -19,6 +19,9 @@ miso-ui-components = { path = "../components" }
 miso-ui-store = { path = "../store" }
 miso-ui-views = { path = "../views" }
 ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendered-line-info"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 tracing = "0.1"
 tuirealm = "4"
 uuid = { version = "1.15", features = ["v4", "serde"] }

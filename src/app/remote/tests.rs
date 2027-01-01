@@ -18,7 +18,7 @@ use miso_core::config::{ProviderId, ProviderTable};
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::{SessionEvent, SessionField};
 use miso_core::types::{LiveChange, Session};
-use miso_ui_store::agent::mode;
+use miso_ui_store::agent::{mode, remote::Reached};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -829,6 +829,10 @@ fn a_daemon_this_miso_is_too_old_for_after_a_drop_ends_the_store_and_says_why() 
     let deadline = Instant::now() + PATIENCE;
     while !app.store.is_closed() && Instant::now() < deadline {
         app.store.drain_inbound();
+        // As the Runtime does when it has no newer binary to relaunch onto.
+        if app.store.take_reached() == Some(Reached::Refused) {
+            app.store.give_up();
+        }
         thread::sleep(Duration::from_millis(5));
     }
 

@@ -2730,6 +2730,8 @@ dependencies = [
  "miso-ui-store",
  "miso-ui-views",
  "ratatui",
+ "semver",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",

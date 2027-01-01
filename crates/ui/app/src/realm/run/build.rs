@@ -251,6 +251,7 @@ impl<T: MisoTerminal> Runtime<T> {
             last_tick_frame: None,
             frame_busy: opts.frame_busy,
             external_quit: None,
+            relauncher: None,
             editor: None,
             selection_metadata: opts.selection_metadata,
             startup_banner_inserted: false,

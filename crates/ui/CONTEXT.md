@@ -35,6 +35,10 @@ _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agen
 The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments (shown after the text while the Skill has none, and never part of it), and, for main only, Composer History. The Viewed Agent's draft is the one shown, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
 _Avoid_: Composer state, input buffer.
 
+**Relaunch**:
+The TUI replacing itself, in the same terminal, with the Miso binary installed at its path, when the Daemon it reconnects to is another build or refuses it as too old. It hands over the Session, the Composer Handover, the Mode, the Model of a Session with no turns, the verbosity and the theme.
+_Avoid_: restart, which is the Daemon's.
+
 **Composer Handover**:
 What the Composer Store gives the Miso that replaces this one: every unsent draft, with its cursor and kind, and Composer History.
 _Avoid_: saved drafts, draft file.

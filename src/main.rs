@@ -185,9 +185,33 @@ fn main() -> std::process::ExitCode {
         Err(e) => {
             // `eprintln!` panics when stderr is closed.
             let _ = writeln!(std::io::stderr(), "Error: {e}");
+            if let Some(hint) = drafts_hint(std::env::args_os()) {
+                let _ = writeln!(std::io::stderr(), "{hint}");
+            }
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// How to get the drafts back after a relaunched TUI could not start: none unless `args` name a
+/// handover file that is still there.
+fn drafts_hint(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<String> {
+    let Ok(miso::cli::Command::Relaunched(path)) = miso::cli::parse_from(args) else {
+        return None;
+    };
+    path.exists().then(|| {
+        let path = path.display().to_string();
+        let plain = path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+        // Quoted for the shell it is pasted into.
+        let path = if plain {
+            path
+        } else {
+            format!("'{}'", path.replace('\'', r"'\''"))
+        };
+        format!("To get your drafts back, run:\n  miso --relaunched {path}")
+    })
 }
 
 /// What `hello` carries as `version`: the package version, `+`, the git commit the build was
@@ -274,6 +298,11 @@ fn run() -> std::io::Result<()> {
             start: StartupSessionMode::Resume(*id),
             options: *options,
         }),
+        // The handover names the Session and its options.
+        miso::cli::Command::Relaunched(_) => Plan::Launch(Launch::Client {
+            start: StartupSessionMode::New,
+            options: LaunchOptions::default(),
+        }),
         miso::cli::Command::Print(options) => Plan::Launch(Launch::Print(options.clone())),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
             miso_daemon::acquire_lock().inspect_err(|e| {
@@ -342,7 +371,21 @@ fn run() -> std::io::Result<()> {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
         Launch::Client { start, options } => {
-            return run_client(&config, &model_names, start, options, version, exe);
+            let take_over = match command {
+                miso::cli::Command::Relaunched(path) => {
+                    Some(miso::app::remote::TakeOver::read(path))
+                }
+                _ => None,
+            };
+            return run_client(
+                &config,
+                &model_names,
+                start,
+                options,
+                version,
+                exe,
+                take_over,
+            );
         }
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
@@ -429,6 +472,7 @@ fn run_client(
     options: LaunchOptions,
     version: semver::Version,
     exe: std::path::PathBuf,
+    take_over: Option<miso::app::remote::TakeOver>,
 ) -> std::io::Result<()> {
     let cwd = launch_directory()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
@@ -448,6 +492,7 @@ fn run_client(
             },
             version,
             exe,
+            take_over,
         ))
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }

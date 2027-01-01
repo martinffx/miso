@@ -5,6 +5,7 @@
 mod client;
 mod follow;
 mod protocol;
+mod restore;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 
@@ -25,6 +26,8 @@ pub use protocol::{
     SandboxStatus, SendError, ServerError, ServerMessage, ServerResult, SessionEntry,
     SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
 };
+
+pub use restore::{reload_lost_mode, reload_lost_model};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;

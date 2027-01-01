@@ -3,7 +3,7 @@ use miso_client::OpenStart;
 use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
 use miso_core::view_state::Verbosity;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// Options for one interactive launch.
@@ -30,6 +30,8 @@ pub enum Command {
         options: LaunchOptions,
     },
     Print(PrintOptions),
+    /// Take over from the TUI that wrote this handover file and relaunched.
+    Relaunched(PathBuf),
     AuthOpenAi,
     AuthOpenRouter,
     AuthLogout(ProviderId),
@@ -75,6 +77,16 @@ struct Cli {
     /// Show tool inputs and outputs.
     #[arg(long, group = "verbosity")]
     verbose: bool,
+    /// How a relaunching TUI hands over, and how to run it again if it could not start.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "HANDOVER",
+        conflicts_with_all = [
+            "print", "continue_session", "resume_session", "yolo", "quiet", "verbose"
+        ]
+    )]
+    relaunched: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -166,6 +178,7 @@ where
             },
             yolo: cli.yolo,
         }),
+        None if let Some(path) = cli.relaunched => Command::Relaunched(path),
         None if let Some(id) = cli.resume_session => Command::Resume { id, options },
         None if cli.continue_session => Command::Continue(options),
         None => Command::Run(options),
@@ -427,6 +440,33 @@ mod tests {
             &["miso", "-p", "hi", "--continue", "--resume", RESUME_ID],
         ] {
             assert!(parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn relaunched_takes_a_handover_file_and_stays_out_of_help() {
+        assert_eq!(
+            parse_from(["miso", "--relaunched", "/run/relaunch-1.json"]).unwrap(),
+            Command::Relaunched("/run/relaunch-1.json".into())
+        );
+        let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
+        assert!(!help.contains("relaunched"), "{help}");
+    }
+
+    #[test]
+    fn relaunched_conflicts_with_every_other_session_option() {
+        for other in [
+            &["-p", "hi"][..],
+            &["-c"],
+            &["-r", RESUME_ID],
+            &["--yolo"],
+            &["--quiet"],
+            &["--verbose"],
+            &["daemon"],
+        ] {
+            let mut args = vec!["miso", "--relaunched", "/run/relaunch-1.json"];
+            args.extend(other);
+            assert!(parse_from(&args).is_err(), "{args:?}");
         }
     }
 

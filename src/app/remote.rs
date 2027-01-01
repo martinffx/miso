@@ -11,6 +11,9 @@
 //!
 //! A Daemon too old for this build is restarted only if the user says so, asked in the terminal
 //! before the UI takes it.
+//!
+//! `miso --relaunched <file>` takes over from the TUI that wrote the file: it opens that TUI's
+//! Session from its directory, and hands the UI its drafts.
 
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
@@ -19,20 +22,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::cli::LaunchOptions;
-use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
+use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart};
 use miso_client::{Client, ConnectError, DetachedDaemon, Inbound, Seated};
 use miso_client::{Standing, Target};
 use miso_core::config::ThemeName;
 use miso_core::config::{Config, ModelNames, home_of};
+use miso_core::fs_private::runtime_dir;
 use miso_core::project::ClientEnv;
 use miso_core::protocol::AgentError;
 use miso_core::session_log::stored_model;
 use miso_core::types::LiveChange;
 use miso_session::StartupSessionMode;
 use miso_ui::exit_summary::{self, ResumableSession};
-use miso_ui::{CrashReports, LoadWarning};
+use miso_ui::{CrashReports, Handover, LoadWarning, Relaunch, Restored};
 use miso_ui_store::AgentStore;
-use miso_ui_store::agent::remote::DaemonConnection;
+use miso_ui_store::agent::remote::{DaemonConnection, Reconnected};
 use ratatui::text::Line;
 
 /// What the daemon-build startup is given.
@@ -49,22 +53,73 @@ pub struct ClientInputs<'a> {
     pub env: ClientEnv,
 }
 
+/// The handover file `miso --relaunched` was given, and what it holds: none when it cannot be
+/// read.
+pub struct TakeOver {
+    path: PathBuf,
+    handover: Option<Handover>,
+}
+
+impl TakeOver {
+    pub fn read(path: PathBuf) -> Self {
+        let handover = Handover::read(&path);
+        Self { path, handover }
+    }
+
+    /// Makes `inputs` those of the TUI that handed over.
+    fn apply_to(&self, inputs: &mut ClientInputs<'_>) {
+        let Some(handover) = &self.handover else {
+            return;
+        };
+        inputs.start = handover
+            .session
+            .map_or(StartupSessionMode::New, StartupSessionMode::Resume);
+        if !handover.cwd.as_os_str().is_empty() {
+            inputs.cwd = handover.cwd.clone();
+        }
+        inputs.options.verbosity = Some(handover.verbosity);
+        inputs.theme = ThemeName::parse(&handover.theme);
+    }
+}
+
 /// Connects to the Daemon, opens the Session and runs the UI until the user quits. When the
 /// connection drops and connecting again fails, the UI ends and the reason is printed to stderr
-/// once the terminal is back. `exe` is the `miso` a Daemon is started from.
+/// once the terminal is back. `exe` is the recorded path of this binary, which a Daemon is
+/// started from and a relaunch execs.
 pub async fn run(
-    inputs: ClientInputs<'_>,
+    mut inputs: ClientInputs<'_>,
     version: semver::Version,
     exe: PathBuf,
+    take_over: Option<TakeOver>,
 ) -> io::Result<()> {
+    if let Some(take_over) = &take_over {
+        take_over.apply_to(&mut inputs);
+    }
+    let cwd = inputs.cwd.clone();
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    ClientApp::connect(
-        Target::current(version, Arc::new(DetachedDaemon(exe))),
+    let mut app = ClientApp::connect(
+        Target::current(version.clone(), Arc::new(DetachedDaemon(exe.clone()))),
         inputs,
         ask_to_restart,
-    )?
-    .run()
-    .await
+    )?;
+    let restored = take_over.and_then(|TakeOver { path, handover }| {
+        let handover = handover?;
+        app.store.restore_settings(handover.settings.clone());
+        let notice = handover.notice(&version, &app.daemon);
+        Some(Restored {
+            path,
+            handover,
+            notice,
+        })
+    });
+    app.ui.relaunch = Some(Relaunch {
+        ours: version,
+        exe,
+        dir: runtime_dir(),
+        cwd,
+        restored,
+    });
+    app.run().await
 }
 
 fn open_asking(
@@ -105,6 +160,8 @@ pub(crate) struct ClientApp {
     ui: MisoUi,
     store: AgentStore,
     ended: Ended,
+    /// The build of the Daemon connected to.
+    daemon: semver::Version,
 }
 
 impl ClientApp {
@@ -133,7 +190,7 @@ impl ClientApp {
         let Seated {
             client,
             standing,
-            daemon_version: _,
+            daemon_version,
             opened,
             mut snapshot,
         } = open_asking(&target, &open, agree).map_err(io::Error::other)?;
@@ -195,15 +252,22 @@ impl ClientApp {
                 theme,
                 catalog: Arc::new(agents),
                 selection_metadata: metadata,
+                relaunch: None,
             },
             store,
             ended,
+            daemon: daemon_version,
         })
     }
 
     /// Runs the UI. The Session stays in the Daemon when it ends.
     pub(crate) async fn run(self) -> io::Result<()> {
-        let Self { ui, store, ended } = self;
+        let Self {
+            ui,
+            store,
+            ended,
+            daemon: _,
+        } = self;
         let quit = Arc::new(AtomicBool::new(false));
         // Declared before anything that can fail, so an early way out still reports.
         let crash_reports = CrashReports::install();
@@ -292,15 +356,23 @@ impl DaemonConnection for Link {
     }
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> Reconnected {
         match Client::open_with_plan_reviews(&self.target, open, true) {
             Ok(seated) => {
                 *self.client() = seated.client;
-                Ok((*seated.snapshot, Some(seated.daemon_version)))
+                Reconnected::Attached {
+                    snapshot: seated.snapshot,
+                    daemon: seated.daemon_version,
+                }
             }
             Err(error) => {
-                self.ended.note(error.to_string());
-                Err(io::Error::other(error))
+                let why = error.to_string();
+                // Said at quit, unless the UI relaunches past it, which ends this process.
+                self.ended.note(why.clone());
+                match error {
+                    ConnectError::ClientTooOld => Reconnected::TooOld(why),
+                    error => Reconnected::Failed(io::Error::other(error)),
+                }
             }
         }
     }

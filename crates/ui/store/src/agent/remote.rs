@@ -7,9 +7,7 @@
 //! validated once per batch, a Live Delta streams, a Live Change applies to the live state. A
 //! copy that cannot follow (`Lagged`, a line that does not fold) attaches again for a Snapshot,
 //! and a root that stopped, or a turnless root with no log that took a change no line carries
-//! (`Closed`), is opened and attached again. When the connection drops the
-//! store connects again once and takes the Snapshot it answers; the requests that were waiting
-//! are failed, not sent again, and when it cannot connect the store is lost.
+//! (`Closed`), is opened and attached again. A dropped connection is handled in `reconnect.rs`.
 //!
 //! The store shows only the Pending Restorations it is entitled to: those its own Cancel reply
 //! names, those of a file-reference rejection of its own submission, and those that were
@@ -45,6 +43,8 @@ use std::io;
 use uuid::Uuid;
 
 mod children;
+mod reconnect;
+pub use reconnect::{Reached, Reconnected, ShownSettings};
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 #[cfg(test)]
@@ -59,10 +59,9 @@ pub trait DaemonConnection: Send {
     fn send(&self, message: &ClientMessage) -> io::Result<()>;
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
-    /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
-    /// answering the Snapshot and the Daemon's build version. The connection is the new one from
-    /// then on.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)>;
+    /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches.
+    /// Once attached, the connection is the new one from then on.
+    fn reconnect(&self, open: &OpenParams) -> Reconnected;
 }
 
 /// The Client-visible result of a successful `/reload`: the root's fresh catalogs and the
@@ -138,6 +137,12 @@ pub(super) struct Remote {
     /// `/restart` asked the Daemon to stop: the next successful reconnect reports the build it
     /// came back on.
     restarting: bool,
+    /// What the last reconnect reached, waiting for the Runtime to take it.
+    reached: Option<Reached>,
+    /// Why the Daemon refused this build as too old, until the Runtime relaunches or gives up.
+    refused: Option<String>,
+    /// The Mode and Model shown before a drop, until the root shows them again.
+    shown: ShownSettings,
     /// A UI notice received from the Daemon, waiting for the next frame to take it.
     notice: Option<TurnSummary>,
     /// A `/reload` sent and awaiting its answer, with the Client config to apply on success.
@@ -176,6 +181,9 @@ impl Remote {
             submissions: HashSet::new(),
             lost: false,
             restarting: false,
+            reached: None,
+            refused: None,
+            shown: ShownSettings::default(),
             notice: None,
             reloading: None,
             reloaded: None,
@@ -216,9 +224,10 @@ impl Remote {
         reply: ReplySender,
         action: Action,
     ) -> bool {
-        if self.lost {
+        if self.lost || self.refused.is_some() {
             return false;
         }
+        self.shown.overridden_by(&action);
         if let Action::SubmitComposer { submission_id, .. }
         | Action::SubmitPiped { submission_id, .. }
         | Action::SubmitShell { submission_id, .. } = &action
@@ -372,6 +381,7 @@ impl Remote {
         for inbound in arrived {
             self.handle(inbound);
         }
+        self.shown.shown_by(self.replica.session());
         // `visible` builds a new Session when it hides a restoration, so a batch that changed
         // nothing keeps what was published (ADR-0012: no-ops publish nothing).
         if self.entitled.len() != entitled || !self.session().same(&copy) {
@@ -394,64 +404,6 @@ impl Remote {
             Inbound::Disconnected(error) => {
                 tracing::warn!(?error, "lost the daemon; connecting again");
                 self.reconnect();
-            }
-        }
-    }
-
-    /// The connection dropped: connects again, once. Every call unanswered is failed, never sent
-    /// again, and the Snapshot replaces the copy. When that fails the store is lost.
-    fn reconnect(&mut self) {
-        self.abandon_git();
-        self.abandon_files();
-        if self.reloading.take().is_some() {
-            self.notice = Some(TurnSummary::Error(
-                "the daemon restarted during /reload; run /reload again".into(),
-            ));
-        }
-        // A dropped sender would leave its submission awaiting for good: answer each as refused.
-        let mut failed = Vec::new();
-        for (id, sender) in self.replies.drain() {
-            failed.push(id);
-            sender.send(Reply::Rejected {
-                reason: Rejection::UnknownSession,
-            });
-        }
-        // A root without turns has no Session Log to resume.
-        let start = if self.session().id() == self.root
-            && self.session().is_root_without_turns()
-            && self.session().pending_restorations().is_empty()
-        {
-            OpenStart::New
-        } else {
-            OpenStart::Resume { id: self.root }
-        };
-        let open = OpenParams {
-            start,
-            ..self.open.clone()
-        };
-        match self.connection.reconnect(&open) {
-            Ok((snapshot, version)) => {
-                self.fold_snapshot(snapshot);
-                // After the fold, which replaces the copy the error would be shown on. A Session
-                // the Daemon reports with yolo on took the request before the drop.
-                if self.session().yolo() {
-                    self.yolo_asked = None;
-                }
-                for id in failed {
-                    self.yolo_refused(id);
-                }
-                if self.restarting {
-                    self.restarting = false;
-                    let message = version.map_or_else(
-                        || "Restarted".to_string(),
-                        |version| format!("Restarted on miso {version}"),
-                    );
-                    self.notice = Some(TurnSummary::Notice(message));
-                }
-            }
-            Err(error) => {
-                self.restarting = false;
-                self.lose(&format!("lost the daemon: {error}"));
             }
         }
     }

@@ -88,6 +88,15 @@ fn held() -> MutexGuard<'static, Vec<String>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Writes what waits to be written, for a process about to replace itself, which drops nothing.
+/// It ends the log.
+pub(super) fn write_out() {
+    for report in std::mem::take(&mut *held()) {
+        print(&report);
+    }
+    flush_log();
+}
+
 fn flush_log() {
     if let Some(flush) = FLUSH_LOG.get() {
         flush();
