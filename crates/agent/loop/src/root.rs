@@ -8,10 +8,7 @@ use miso_core::providers::{SessionDriver, SharedProviders};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::agent_loop::{
-    LoopConfig, LoopWiring, RootClose, RootServers, agent_task_with_subagents,
-    initial_auto_approval,
-};
+use crate::agent_loop::{LoopConfig, LoopWiring, RootClose, RootServers, initial_auto_approval};
 use crate::command::Command;
 use crate::config_owner::{ConfigFollow, ConfigOwner};
 use miso_core::config::{McpConfig, ToolLimits};
@@ -234,48 +231,41 @@ impl<P: Provider + Send + Sync + 'static> Root<P> {
         command_rx: mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.registry();
-        let provider = match self.driver {
-            SessionDriver::Native(provider) => provider,
-            SessionDriver::Acp(client) => {
-                return tokio::spawn(crate::agent_loop::acp::run(
-                    self.live_session,
-                    client,
-                    self.context.skills.clone(),
-                    self.config,
-                    self.providers,
-                    command_rx,
-                    self.close,
-                ));
-            }
-        };
         tokio::spawn(async move {
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
             wiring.models = self.models;
             wiring.env = self.context.env.clone();
             wiring.mcp = self.mcp;
-            {
-                wiring.close = self.close;
-            }
-            let config = LoopConfig {
-                settings: self.initial_settings,
-                prompt_modes: self.prompt_modes,
-                mode_id: self.initial_mode_id,
-                instructions: self.context.instructions.clone(),
-                limits: self.tool_limits,
-                skills: self.context.skills.clone(),
-                wiring,
-                ..LoopConfig::new(command_rx, provider, self.live_session, Arc::new(registry?))
-            };
-            agent_task_with_subagents(
-                config,
+            wiring.close = self.close;
+            let registry = Arc::new(registry?);
+            let config = crate::agent_loop::wire_root(
+                LoopConfig::<P, _> {
+                    settings: self.initial_settings,
+                    prompt_modes: self.prompt_modes,
+                    mode_id: self.initial_mode_id,
+                    instructions: self.context.instructions.clone(),
+                    limits: self.tool_limits,
+                    skills: self.context.skills.clone(),
+                    wiring,
+                    ..LoopConfig::<P, ()>::new(command_rx, (), self.live_session, registry)
+                },
                 self.providers,
                 self.context.agents.clone(),
                 self.max_children,
                 self.shell_permissions,
                 self.rule_writer,
-            )
-            .await
+            )?;
+            match self.driver {
+                SessionDriver::Native(provider) => {
+                    crate::agent_loop::run_agent_loop(config.bind(provider))
+                        .await
+                        .map(|_| ())
+                }
+                SessionDriver::Acp(client) => {
+                    crate::agent_loop::acp::run(config.bind(client)).await
+                }
+            }
         })
     }
 }

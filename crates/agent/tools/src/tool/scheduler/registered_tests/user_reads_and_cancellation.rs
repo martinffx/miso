@@ -352,3 +352,36 @@ async fn queued_progress_of_user_work_is_not_provider_work() {
     s.cancel();
     while s.next_event().await.is_some() {}
 }
+
+#[tokio::test]
+async fn withdrawing_one_invocation_releases_its_slot_and_preserves_its_sibling() {
+    let mut scheduler = Scheduler::with_max_concurrency(NonZeroUsize::new(1).unwrap());
+    let first = invocation(0, json!({"panic_after": true}));
+    let revoked = first.item_id();
+    scheduler.admit(first);
+    while !matches!(event(&mut scheduler).await,
+        SchedulerEvent::Started { item_id, .. } if item_id == revoked)
+    {}
+    let second = invocation(1, json!({}));
+    let kept = second.item_id();
+    scheduler.admit(second);
+    scheduler.cancel_item(revoked);
+    // A racing start acknowledgement is consumed without releasing the gate.
+    assert!(scheduler.acknowledge_started(revoked));
+    let mut settled = Vec::new();
+    while !scheduler.is_idle() {
+        match event(&mut scheduler).await {
+            SchedulerEvent::Started { item_id, .. } => {
+                assert_eq!(item_id, kept);
+                assert!(scheduler.acknowledge_started(item_id));
+            }
+            SchedulerEvent::Finished {
+                item_id, result, ..
+            } => settled.push((item_id, result.status())),
+            _ => {}
+        }
+    }
+    assert_eq!(settled.len(), 2);
+    assert!(settled.contains(&(revoked, ToolStatus::Cancelled)));
+    assert!(settled.contains(&(kept, ToolStatus::Completed)));
+}

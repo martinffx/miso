@@ -75,11 +75,11 @@ use tokio::sync::{mpsc, watch};
 use work::{StopPoint, TurnActivity, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
-/// fields; production builds the root's through `agent_task_with_subagents` and a child's
+/// fields; production builds the root's through `wire_root` and a child's
 /// through `child_task`.
-pub struct LoopConfig<P> {
+pub struct LoopConfig<P, D = P> {
     pub commands: mpsc::UnboundedReceiver<Command>,
-    pub provider: P,
+    pub provider: D,
     pub settings: CallSettings,
     pub live: LiveSession,
     pub prompt_modes: PromptModeRegistry,
@@ -143,12 +143,12 @@ impl<P> Default for LoopWiring<P> {
     }
 }
 
-impl<P> LoopConfig<P> {
-    /// The built-in `code` mode, default settings, instructions, limits and skills, and no
-    /// children.
+impl<P, D> LoopConfig<P, D> {
+    /// The built-in code mode, default settings, instructions, limits and skills, and no
+    /// children. A root binds its chosen driver after wiring the Coordinator.
     pub fn new(
         commands: mpsc::UnboundedReceiver<Command>,
-        provider: P,
+        provider: D,
         live: LiveSession,
         registry: Arc<ToolRegistry>,
     ) -> Self {
@@ -168,7 +168,27 @@ impl<P> LoopConfig<P> {
     }
 }
 
-/// Production root runtime.
+impl<P> LoopConfig<P, ()> {
+    /// Bind the driver after installing the shared Main runtime.
+    pub(crate) fn bind<D>(self, provider: D) -> LoopConfig<P, D> {
+        LoopConfig {
+            commands: self.commands,
+            provider,
+            settings: self.settings,
+            live: self.live,
+            prompt_modes: self.prompt_modes,
+            mode_id: self.mode_id,
+            instructions: self.instructions,
+            registry: self.registry,
+            limits: self.limits,
+            skills: self.skills,
+            wiring: self.wiring,
+        }
+    }
+}
+
+/// A native Main over the same wiring as an ACP Main.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
     config: LoopConfig<P>,
     providers: SharedProviders<P>,
@@ -177,6 +197,27 @@ pub async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
     shell_permissions: ShellPermissions,
     rule_writer: SessionRuleWriter,
 ) -> Result<(), AgentError> {
+    run_agent_loop(wire_root(
+        config,
+        providers,
+        catalog,
+        max_children,
+        shell_permissions,
+        rule_writer,
+    )?)
+    .await
+    .map(|_| ())
+}
+
+/// Both Main drivers own the same Coordinator and Execution Gate.
+pub(crate) fn wire_root<P: Provider + Send + Sync + 'static, D>(
+    config: LoopConfig<P, D>,
+    providers: SharedProviders<P>,
+    catalog: Arc<AgentCatalog>,
+    max_children: usize,
+    shell_permissions: ShellPermissions,
+    rule_writer: SessionRuleWriter,
+) -> Result<LoopConfig<P, D>, AgentError> {
     let admission = miso_tools::SharedAdmission::new(config.limits.concurrent_tools);
     let child_shell_rules = shell_permissions.clone();
     let store = config.live.store().clone();
@@ -216,7 +257,7 @@ pub async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
-    run_agent_loop(LoopConfig {
+    Ok(LoopConfig {
         registry: Arc::new(registry),
         wiring: LoopWiring {
             admission: Some(admission),
@@ -235,8 +276,6 @@ pub async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
         // The root builds its own wiring above, keeping the caller's config and close.
         ..config
     })
-    .await
-    .map(|_| ())
 }
 
 /// Which side of a delegation a running loop is playing, built once at loop

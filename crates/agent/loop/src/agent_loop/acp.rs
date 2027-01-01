@@ -1,7 +1,7 @@
 //! An external agent owns its tools and context. Each accepted prompt is a whole turn.
 use super::{Command, RootClose, Routed, assistant_turns, route_command};
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
-use miso_core::acp::{AcpClient, Delegation, PromptEnd, Update};
+use miso_core::acp::{AcpClient, PromptEnd, Update};
 use miso_core::protocol::{Action, AgentError, Builtin, Outcome, Rejection};
 use miso_core::skills::SkillCatalog;
 use miso_core::types::{
@@ -12,29 +12,34 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use super::config_saves::{self, SaveQueue};
-use crate::config_owner::ConfigFollow;
+mod delegation;
+use delegation::Main;
 use miso_core::config::Setting;
 use miso_core::protocol::ProviderStatus;
 use miso_core::providers::SharedProviders;
 
 pub(crate) async fn run<P: Send + Sync + 'static>(
-    mut live: LiveSession,
-    mut client: Result<Box<dyn AcpClient>, String>,
-    skills: Arc<SkillCatalog>,
-    config: ConfigFollow,
-    providers: SharedProviders<P>,
-    mut commands: mpsc::UnboundedReceiver<Command>,
-    mut close: Option<RootClose>,
+    mut config: super::LoopConfig<P, Result<Box<dyn AcpClient>, String>>,
 ) -> Result<(), AgentError> {
-    let mut saves = SaveQueue::new(Some(config));
+    let mut main = Main::new(&mut config)?;
+    let super::LoopConfig {
+        mut live,
+        provider: mut client,
+        mut commands,
+        wiring,
+        ..
+    } = config;
+    let providers = wiring.provider_switch.expect("wired root");
+    let mut close = wiring.close;
+    let mut saves = SaveQueue::new(wiring.config);
     let result = drive(
         &mut live,
         &mut client,
-        &skills,
         &mut commands,
         &mut close,
         &mut saves,
         &providers,
+        &mut main,
     )
     .await;
     while saves.unsettled() {
@@ -43,35 +48,38 @@ pub(crate) async fn run<P: Send + Sync + 'static>(
     commands.close();
     live.finish_request();
     while let Some(command) = commands.recv().await {
-        super::answer_drained_command(command, &live, None, None).await;
+        super::answer_drained_command(command, &live, main.role.root_subagents_mut(), None).await;
     }
     if let Ok(client) = client {
         client.close().await;
     }
+    let drained = main.shutdown(&mut live).await;
     let saved = live.close().await;
     if let Some(close) = close.as_mut() {
         close.report_saved(saved.is_ok());
     }
-    result
+    result.and(drained)
 }
 
 async fn drive<P>(
     live: &mut LiveSession,
     client: &mut Result<Box<dyn AcpClient>, String>,
-    skills: &SkillCatalog,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     close: &mut Option<RootClose>,
     saves: &mut SaveQueue,
     providers: &SharedProviders<P>,
+    main: &mut Main,
 ) -> Result<(), AgentError> {
-    let mut delegation = client.as_mut().ok().and_then(|main| main.take_delegation());
     loop {
-        if close.as_mut().is_some_and(|c| c.ready(true, commands)) {
+        if close
+            .as_mut()
+            .is_some_and(|c| c.ready(!live.session().is_executing(), commands))
+        {
             return Ok(());
         }
         let command = tokio::select! {
-            available = delegation_changed(&mut delegation) => {
-                show_delegation(live, available);
+            event = main.next(live, false) => {
+                if let Some(event) = event { main.execute(live, event).await?; }
                 continue;
             }
             Some(config) = saves.next() => {
@@ -84,7 +92,13 @@ async fn drive<P>(
             },
             () = RootClose::seats_changed(close) => continue,
         };
-        let routed = route_command(None, skills, command, live).await;
+        let routed = route_command(
+            main.role.root_subagents_mut(),
+            &main.env.skills,
+            command,
+            live,
+        )
+        .await;
         let action = match routed {
             Some(Routed::Shutdown) => break,
             Some(Routed::Action(action)) => action,
@@ -93,6 +107,11 @@ async fn drive<P>(
                 continue;
             }
         };
+        if matches!(action, Action::Cancel { .. }) {
+            main.stop(live).await?;
+            live.finish_request();
+            continue;
+        }
         if matches!(action, Action::ExternalPermission { .. }) {
             live.record_rejection(Rejection::NotWaiting);
             live.finish_request();
@@ -130,8 +149,7 @@ async fn drive<P>(
                     live.change(|draft| {
                         draft.set_model(model);
                         let mut caps = agent.conversation().capabilities.clone();
-                        caps.delegation =
-                            delegation.as_ref().is_some_and(|d| *d.available.borrow());
+                        caps.delegation = main.available();
                         draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(caps))));
                     });
                 }
@@ -143,7 +161,7 @@ async fn drive<P>(
             }
             _ => {}
         }
-        let Some(message) = resolve_input(live, action, skills, providers) else {
+        let Some(message) = resolve_input(live, action, &main.env.skills, providers) else {
             live.finish_request();
             continue;
         };
@@ -164,16 +182,18 @@ async fn drive<P>(
             *client = Err("Cannot send an ACP prompt until the Session is saved".into());
             continue;
         }
+        let skills = main.env.skills.clone();
         let result = prompt(
             live,
             agent.as_ref(),
             text,
-            skills,
+            &skills,
             commands,
             close,
-            &mut delegation,
+            Some(main),
         )
         .await;
+        main.stop(live).await?;
         if !live.session().live().external_permissions().is_empty() {
             live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
         }
@@ -193,6 +213,7 @@ async fn drive<P>(
                 }
             }
             Err(error) => {
+                main.finish(live).await?;
                 live.change(|d| {
                     d.interrupt_assistant_turn(InterruptCause::ProviderFailure);
                     d.emit(LiveChange::Error(Some(AgentError::Other(error.clone()))));
@@ -210,17 +231,6 @@ pub(super) enum End {
 }
 
 // A CLI can ignore the offer or list the tool after the prompt has started.
-async fn delegation_changed(delegation: &mut Option<Delegation>) -> bool {
-    let Some(server) = delegation else {
-        return std::future::pending().await;
-    };
-    if server.available.changed().await.is_err() {
-        *delegation = None;
-        return false;
-    }
-    *server.available.borrow_and_update()
-}
-
 fn show_delegation(live: &mut LiveSession, available: bool) {
     if let Some(mut caps) = live.session().live().runtime_capabilities().cloned()
         && caps.delegation != available
@@ -237,7 +247,7 @@ pub(super) async fn prompt(
     skills: &SkillCatalog,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     close: &mut Option<RootClose>,
-    delegation: &mut Option<Delegation>,
+    mut main: Option<&mut Main>,
 ) -> Result<End, String> {
     let (tx, mut rx) = mpsc::channel(32);
     let response = agent.prompt(text, tx);
@@ -254,7 +264,7 @@ pub(super) async fn prompt(
                 result = &mut response => break result,
                 cmd = commands.recv() => {
                     let routed = match cmd {
-                        Some(cmd) => route_command(None, skills, cmd, live).await,
+                        Some(cmd) => route_command(main.as_deref_mut().and_then(|m| m.role.root_subagents_mut()), skills, cmd, live).await,
                         None => Some(Routed::Shutdown),
                     };
                     match routed {
@@ -282,8 +292,15 @@ pub(super) async fn prompt(
                     }
                 },
                 () = RootClose::seats_changed(close) => continue,
-                available = delegation_changed(delegation) => {
-                    show_delegation(live, available);
+                event = async {
+                    match main.as_deref_mut() {
+                        Some(main) => main.next(live, true).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let (Some(main), Some(event)) = (main.as_deref_mut(),event) {
+                        main.execute(live, event).await.map_err(|e| e.to_string())?;
+                    }
                     continue;
                 }
                 Some(update) = rx.recv() => {
@@ -295,6 +312,9 @@ pub(super) async fn prompt(
         // One Agent handles both the winning decision and the stop. Discard
         // notifications once the turn stops and drain the wire only for reuse.
         rx.close();
+        if let Some(main) = main.as_deref_mut() {
+            main.finish(live).await.map_err(|e| e.to_string())?;
+        }
         live.change(|draft| {
             draft.emit(LiveChange::ExternalPermissions(Arc::default()));
             draft.interrupt_assistant_turn(InterruptCause::UserStop);
@@ -308,6 +328,9 @@ pub(super) async fn prompt(
         .is_ok_and(|r| r.is_ok());
         return Ok(End::Stopped { shutdown, settled });
     };
+    if let Some(main) = main {
+        main.finish(live).await.map_err(|e| e.to_string())?;
+    }
     // A final response can be ready at the same time as the last chunks.
     while let Ok(update) = rx.try_recv() {
         publish(live, update)?;

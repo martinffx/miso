@@ -404,17 +404,23 @@ impl Scheduler {
             return;
         }
         self.cancelled = true;
-        self.cancel_work(None);
+        self.cancel_work(|_, _| true);
     }
 
     pub fn cancel_provider_tools(&mut self) {
-        self.cancel_work(Some(SchedulerWork::ProviderTool));
+        self.cancel_work(|_, work| work == SchedulerWork::ProviderTool);
         self.start_ready();
     }
 
-    fn cancel_work(&mut self, selected: Option<SchedulerWork>) {
+    /// Cancellation from an MCP caller addresses only its own invocation.
+    pub fn cancel_item(&mut self, item_id: ItemId) {
+        self.cancel_work(|id, _| id == item_id);
+        self.start_ready();
+    }
+
+    fn cancel_work(&mut self, selected: impl Fn(ItemId, SchedulerWork) -> bool) {
         for (id, state) in &mut self.invocations {
-            if selected.is_some_and(|work| state.work != work) {
+            if !selected(*id, state.work) {
                 continue;
             }
             state.cancellation.cancel();
