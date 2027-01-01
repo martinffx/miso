@@ -46,6 +46,16 @@ fn is_session_wide(text: &str) -> bool {
     )
 }
 
+/// Whether a submission is the user's own, which may wake a Daemon the user stopped, or an
+/// automatic frame effect's, which never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waking {
+    /// The user sent it: the one thing that wakes a stopped Daemon.
+    User,
+    /// A frame effect sent it: a stopped Daemon takes it, and nothing wakes one for it.
+    Effect,
+}
+
 /// Selector: the submission awaiting the Agent's answer.
 pub fn awaiting(state: &AgentState) -> Option<&AwaitingSubmission> {
     state.awaiting.as_ref()
@@ -64,14 +74,27 @@ pub fn pending_model(state: &AgentState) -> Option<&ModelId> {
 impl AgentStore {
     /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. It
     /// goes to the Subagent it was written in, unless it is a built-in, which acts on the whole
-    /// Session and goes to main. None when the Agent is gone, or when a Subagent the draft was
-    /// written for is no longer listed: nothing is awaited, and the refusal says why.
+    /// Session and goes to main. This is the user's own submission, so it wakes a Daemon the user
+    /// stopped (`wake_for_submission`); nothing else does. None when the Agent is gone, or when a
+    /// Subagent the draft was written for is no longer listed: nothing is awaited, and the refusal
+    /// says why.
     pub fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
         let written_for = match &source {
             SubmissionSource::Composer { agent, .. } if !is_session_wide(&text) => *agent,
             _ => None,
         };
-        let to = self.prepare_submission(written_for)?;
+        let to = self.prepare_submission(written_for, Waking::User)?;
+        self.submit_action(source, to, |submission_id| Action::SubmitComposer {
+            submission_id,
+            text,
+        })
+    }
+
+    /// Sends `text` as an automatic frame effect does, such as the fresh Session a Trust answer
+    /// starts. A frame effect never wakes a Daemon the user stopped: a stopped Daemon takes
+    /// nothing from it, and the draft of the effect is not a user's to keep.
+    pub fn submit_effect(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
+        let to = self.prepare_submission(None, Waking::Effect)?;
         self.submit_action(source, to, |submission_id| Action::SubmitComposer {
             submission_id,
             text,
@@ -84,7 +107,7 @@ impl AgentStore {
     /// gone. A stopped Daemon is woken first, so the Mode switch reaches it too, and both
     /// requests go to the root the wake opened.
     pub fn submit_plan_task(&mut self, task: String, source: SubmissionSource) -> Option<Uuid> {
-        let to = self.prepare_submission(None)?;
+        let to = self.prepare_submission(None, Waking::User)?;
         let switches_mode = match to {
             Some(root) => self.dispatch_to(root, Action::SetMode(PLAN_MODE_ID.into())),
             None => self.set_mode(PLAN_MODE_ID.into()),
@@ -108,26 +131,43 @@ impl AgentStore {
             kind: DraftKind::Shell,
             agent,
         };
-        let to = self.prepare_submission(agent)?;
+        let to = self.prepare_submission(agent, Waking::User)?;
         self.submit_action(source, to, |submission_id| Action::SubmitShell {
             submission_id,
             command,
         })
     }
 
-    /// Prepares a submission written for `agent`: wakes a stopped Daemon, and settles where the
-    /// submission goes. Main resolves against the root the wake opened, and a Subagent's Session
-    /// id is kept only while the woke root still lists it: a draft is never quietly redirected to
-    /// main. Without a wake the destination is left as written, so the Daemon answers a draft
-    /// written for a Subagent that is gone, as before. `None` when the submission cannot go out,
-    /// with the draft kept and the refusal showing why.
+    /// Prepares a submission written for `agent`: wakes a stopped Daemon when the user asked for
+    /// it (`waking`), and settles where the submission goes. Main resolves against the root the
+    /// wake opened, and a Subagent's Session id is kept only while the woke root still lists it:
+    /// a draft is never quietly redirected to main. Without a wake the destination is left as
+    /// written, so the Daemon answers a draft written for a Subagent that is gone, as before.
+    /// `None` when the submission cannot go out, with the draft kept and the refusal showing why.
     ///
     /// Returns the destination: `None` for main, whose root is the pinned one, unless the wake
     /// just replaced it — then the destination is the root the wake opened.
-    fn prepare_submission(&mut self, agent: Option<Uuid>) -> Option<Option<Uuid>> {
-        let woken = self.is_stopped();
-        self.wake_for_submission().ok()?;
+    fn prepare_submission(&mut self, agent: Option<Uuid>, waking: Waking) -> Option<Option<Uuid>> {
+        let woken = match waking {
+            Waking::User => {
+                let woken = self.is_stopped();
+                if let Err(reason) = self.wake_for_submission() {
+                    self.refuse(&reason);
+                    return None;
+                }
+                woken
+            }
+            Waking::Effect => {
+                if self.is_stopped() {
+                    return None;
+                }
+                false
+            }
+        };
         if woken && agent.is_some_and(|session| !self.knows_destination(Some(session))) {
+            // The wake happened, and the submission it opened the Daemon for will not be written:
+            // nothing of it is left behind.
+            self.remote.settle_wake();
             self.refuse(SUBAGENT_GONE);
             return None;
         }
@@ -151,6 +191,8 @@ impl AgentStore {
             None => self.dispatch(action(id)),
         };
         if !sent {
+            // A submission refused before it went out leaves nothing of a wake behind either.
+            self.remote.settle_wake();
             return None;
         }
         self.state.awaiting = Some(AwaitingSubmission { id, source });

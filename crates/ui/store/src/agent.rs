@@ -79,8 +79,9 @@ pub fn agent_gone(state: &AgentState) -> bool {
     state.link != AgentLink::Connected
 }
 
-/// Selector: the line the Activity Row shows while the Daemon is stopped and waits for the user to
-/// send something. `None` unless it is stopped.
+/// Selector: the line the Activity Row shows for a Daemon that is stopped or for what failed
+/// after it stopped. It is for display only: what an action does is decided by
+/// [`AgentStore::is_stopped`], never by whether this is `Some`.
 pub fn stopped(agent: &AgentStore) -> Option<TurnSummary> {
     agent.stopped_summary()
 }
@@ -187,9 +188,9 @@ impl AgentStore {
         self.remote.is_stopped()
     }
 
-    /// The line the Activity Row shows while the Daemon is stopped, waiting for the user to send
-    /// something: why the last thing that needed it failed — a wake, or an action refused — else
-    /// that it is stopped. `None` while it is not stopped.
+    /// The line the Activity Row shows for a stopped Daemon and for what failed after it stopped:
+    /// the last refusal, else that it is stopped. For display only — no behaviour reads it; an
+    /// action is refused or allowed by [`AgentStore::is_stopped`].
     pub fn stopped_summary(&self) -> Option<TurnSummary> {
         self.remote
             .refusal()
@@ -339,17 +340,24 @@ impl AgentStore {
 
     /// Sends `action` to Session `session_id` as a request under a fresh Request Id, keeps its
     /// reply, and says whether it reached the Agent. If the Agent is gone, the link says so; if
-    /// the Daemon is stopped, the refusal says so and the Daemon stays stopped.
+    /// the Daemon is stopped, the refusal says so and the Daemon stays stopped; a request the
+    /// Client refused before writing it keeps nothing outstanding and says why.
     pub(super) fn dispatch_to(&mut self, session_id: Uuid, action: Action) -> bool {
-        if self.is_stopped() {
-            self.refuse(DAEMON_STOPPED_REFUSAL);
-            return false;
+        match self.send_request(session_id, action) {
+            Ok(()) => true,
+            Err(remote::Unanswered::Unreachable) => {
+                if self.is_stopped() {
+                    self.refuse(DAEMON_STOPPED_REFUSAL);
+                } else if self.state.link == AgentLink::Connected {
+                    self.state.link = AgentLink::SendFailed;
+                }
+                false
+            }
+            Err(remote::Unanswered::Refused(reason)) => {
+                self.refuse(&reason);
+                false
+            }
         }
-        let sent = self.send_request(session_id, action);
-        if !sent && self.state.link == AgentLink::Connected {
-            self.state.link = AgentLink::SendFailed;
-        }
-        sent
     }
 
     /// Has the Daemon scan the root's Workspace Root for the File Reference picker.

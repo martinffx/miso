@@ -46,10 +46,12 @@ pub fn activity_props(
     let awaiting = awaiting(agent.borrow().state()).is_some();
     let prompting = waits_on_user(agent.borrow().state());
     // A stopped Daemon is not running anything: a Provider Pause left on the Session is stale.
+    // Behaviour asks `is_stopped`; `stopped` is only the line the row shows.
     let stopped = stopped(&agent.borrow());
-    let wait = match stopped {
-        Some(_) => None,
-        None => wait_text(agent.borrow().root(), ui.borrow().select(|state| state.now)),
+    let wait = if agent.borrow().is_stopped() {
+        None
+    } else {
+        wait_text(agent.borrow().root(), ui.borrow().select(|state| state.now))
     };
     // An interruption the user just asked for is theirs, not a turn given up.
     let given_up = !hold && gave_up(agent.borrow().root(), &shown.own);
@@ -126,10 +128,12 @@ fn viewed_activity_props(
         tick,
     )
     .with_working(working(ui, Some(session), own.current))
-    // A stopped Daemon runs nothing: a Provider Pause left on the child is stale.
-    .with_wait(match stopped(&agent) {
-        Some(_) => None,
-        None => wait_text(Some(session), ui.borrow().select(|state| state.now)),
+    // A stopped Daemon runs nothing: a Provider Pause left on the child is stale. Behaviour asks
+    // `is_stopped`; `stopped` is only the line the row shows.
+    .with_wait(if agent.is_stopped() {
+        None
+    } else {
+        wait_text(Some(session), ui.borrow().select(|state| state.now))
     })
     .with_given_up(given_up)
 }

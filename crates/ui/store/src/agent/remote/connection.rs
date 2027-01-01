@@ -2,11 +2,12 @@
 //!
 //! A dropped connection connects again once, and when that fails the Agent is gone for good
 //! (`Lost`). A stop the user asked for (`Stopped`, from the Daemon's `daemon/stopped` notice)
-//! leaves the store disconnected: nothing goes out and no EOF reconnects it, until the user next
-//! sends something, which wakes a Daemon ([`Remote::wake_for_submission`]). A wake that fails
-//! stays `Stopped`, and so does a wake whose triggering write fails, so the user can send again.
+//! leaves the store disconnected: nothing goes out and no EOF reconnects it, until an explicit user
+//! submission wakes a Daemon ([`Remote::wake_for_submission`]). `Woken` is that one submission,
+//! whose request has not been written yet: its write settles the wake, so nothing of a wake
+//! outlives the submission that made it. A wake that fails stays `Stopped`, free to be tried again.
 
-use super::{OpenParams, OpenStart, Recovery, Remote, TurnSummary};
+use super::{OpenParams, OpenStart, Recovery, Remote, TurnSummary, Unwritten};
 use miso_client::{ClientCall, ShutdownParams, Snapshot};
 use miso_core::protocol::{Reply, RequestId};
 use miso_core::types::event::Rejection;
@@ -42,13 +43,17 @@ pub enum ConnectionState {
     /// its Session and drafts, refuses everything but a submission, and never reconnects on an
     /// EOF.
     Stopped,
+    /// A user submission woke a Daemon, and the request that needed it has not been written yet:
+    /// that write settles the wake. Nothing of it outlives the submission.
+    Woken,
     /// The connection dropped and connecting again failed, or the Daemon refused a reopen: the
     /// Agent is gone for good, and nothing wakes it.
     Lost,
 }
 
 impl ConnectionState {
-    /// The Daemon is stopped and waits for the user to send something.
+    /// The Daemon is stopped and waits for the user to send something: only a submission wakes
+    /// it, and everything else is refused.
     pub fn is_stopped(self) -> bool {
         matches!(self, Self::Stopped)
     }
@@ -61,7 +66,7 @@ impl ConnectionState {
     /// Whether a call may go out now: not once the Agent is lost, and not while the Daemon is
     /// stopped, until a submission wakes it.
     pub fn reaches_daemon(self) -> bool {
-        matches!(self, Self::Connected | Self::Restarting)
+        matches!(self, Self::Connected | Self::Restarting | Self::Woken)
     }
 }
 
@@ -70,8 +75,8 @@ impl Remote {
         self.connection == ConnectionState::Stopped
     }
 
-    /// Why the last thing that needed a Daemon did not happen, since one was last reached: a wake
-    /// that failed, a write that failed after one, or a request refused while stopped.
+    /// Why the last thing that needed a Daemon did not happen, since one was last reached. The
+    /// Activity Row shows it; what any action does is decided by the connection, never by this.
     pub(crate) fn refusal(&self) -> Option<Arc<str>> {
         self.refusal.clone()
     }
@@ -123,13 +128,12 @@ impl Remote {
     }
 
     /// The Daemon said it is stopping because the user asked it to (`miso stop`). The store keeps
-    /// its Session and its drafts, abandons what was in flight — every unanswered request settled
-    /// as rejected, a pending `/reload` failed, a probe or a search in flight given its empty
-    /// result — and stays disconnected until the user next sends something. Nothing is replayed.
+    /// its Session and drafts, abandons what was in flight — every unanswered request settled as
+    /// rejected, a pending `/reload` failed, a probe or a search in flight given its empty result
+    /// — and stays disconnected until a user submission wakes a Daemon. Nothing is replayed.
     pub(super) fn stop(&mut self) {
         self.connection = ConnectionState::Stopped;
         self.refusal = None;
-        self.woken = false;
         self.recovery = Recovery::Following;
         // The Daemon is going: what the dead connection still holds — an EOF in this batch or a
         // later one included — is its own traffic, so read and drop it.
@@ -140,11 +144,11 @@ impl Remote {
         }
     }
 
-    /// Wakes a stopped Daemon for a submission, before the request that needs it goes out. The
-    /// New-versus-Resume choice is the one a reconnect makes, the Snapshot replaces the copy and
-    /// is published at once, and the store is connected again. Does nothing when the Daemon can
-    /// be reached already; a wake that fails leaves the store `Stopped`, free to be tried again,
-    /// and returns why.
+    /// Wakes a stopped Daemon for a user submission, before the request that needs it goes out.
+    /// The New-versus-Resume choice is the one a reconnect makes, the Snapshot replaces the copy
+    /// and is published at once, and the store is `Woken` until that request's write settles it.
+    /// Does nothing when a Daemon can be reached already; a wake that fails leaves the store
+    /// `Stopped`, free to be tried again, and returns why.
     pub(crate) fn wake_for_submission(&mut self) -> Result<(), String> {
         if self.connection != ConnectionState::Stopped {
             return Ok(());
@@ -154,7 +158,10 @@ impl Remote {
         match self.daemon.wake(&open) {
             Ok((snapshot, _version)) => {
                 self.connected();
-                self.woken = true;
+                // The submission's own write settles this. A write that lands makes the store
+                // `Connected`, one the connection refuses leaves the Daemon reached, and one that
+                // drops returns it to `Stopped`, so the message can be sent once more.
+                self.connection = ConnectionState::Woken;
                 self.fold_reconnected(snapshot, failed);
                 // Published at once: the submission is resolved and written before the frame
                 // drains again, so it must see the root the wake opened. The pinned root stays as
@@ -170,19 +177,18 @@ impl Remote {
         }
     }
 
-    /// A Daemon was reached: what failed before it is past, and no wake is outstanding.
+    /// The submission a wake opened the Daemon for will not be written after all: its draft has
+    /// nowhere to go, say. The Daemon stays reached, so nothing of the wake is left behind.
+    pub(crate) fn settle_wake(&mut self) {
+        if self.connection == ConnectionState::Woken {
+            self.connection = ConnectionState::Connected;
+        }
+    }
+
+    /// A Daemon was reached: what failed before it is past.
     fn connected(&mut self) {
         self.connection = ConnectionState::Connected;
         self.refusal = None;
-        self.woken = false;
-    }
-
-    /// The write a wake made possible did not land: the Daemon went away before taking it. The
-    /// store is `Stopped` again, so the user can send once more, and the refusal says so.
-    pub(super) fn wake_write_failed(&mut self) {
-        self.connection = ConnectionState::Stopped;
-        self.woken = false;
-        self.note_refusal(DAEMON_STOPPED_TAKING);
     }
 
     /// The open the next connect makes: `New` when a root without turns has no Session Log to
@@ -239,6 +245,35 @@ impl Remote {
         failed
     }
 
+    /// Writes one call to the Daemon. A connection that cannot reach the Daemon takes nothing. A
+    /// write on the connection a submission's wake opened settles that wake: one the Daemon took
+    /// leaves the store `Connected`, one the connection refused leaves it reached, and one that
+    /// dropped returns it to `Stopped`, so the message can be sent once more and no reconnect
+    /// starts a Daemon the user did not ask for.
+    pub(super) fn write(&mut self, id: RequestId, call: ClientCall) -> Result<(), Unwritten> {
+        if !self.connection.reaches_daemon() {
+            return Err(Unwritten::Unreachable);
+        }
+        match self.daemon.send(&miso_client::ClientMessage { id, call }) {
+            Ok(()) => {
+                self.settle_wake();
+                Ok(())
+            }
+            Err(Unwritten::Refused(reason)) => {
+                // Nothing was written, so no reply can come; the Daemon is still there.
+                self.settle_wake();
+                Err(Unwritten::Refused(reason))
+            }
+            Err(Unwritten::Dropped) if self.connection == ConnectionState::Woken => {
+                self.connection = ConnectionState::Stopped;
+                let reason = DAEMON_STOPPED_TAKING.to_owned();
+                self.note_refusal(&reason);
+                Err(Unwritten::Refused(reason))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Asks the Daemon to shut down and remembers that a restart is on its way, so the reconnect
     /// reports the build it came back on. Nothing is asked of a Daemon that is stopped or gone.
     pub(crate) fn shutdown(&mut self) -> bool {
@@ -249,7 +284,7 @@ impl Remote {
             return false;
         }
         let call = ClientCall::Shutdown(ShutdownParams::default());
-        let sent = self.send_call(Uuid::new_v4(), call);
+        let sent = self.write(Uuid::new_v4(), call).is_ok();
         if sent {
             self.connection = ConnectionState::Restarting;
         } else {

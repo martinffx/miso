@@ -587,3 +587,117 @@ fn a_failed_write_after_a_plain_reconnect_does_not_stop_the_store() {
     );
     assert!(!rig.store.is_stopped(), "the store was never stopped");
 }
+
+// ---- a refused write never leaves anything outstanding ----
+
+#[test]
+fn a_refused_submission_write_leaves_no_reply_and_no_submission_awaiting() {
+    let mut rig = Rig::new();
+    rig.wire.refuses_writes();
+
+    let id = rig.store.submit("hello".into(), SubmissionSource::Picker);
+
+    assert!(id.is_none(), "a refused write is no submission");
+    assert!(
+        awaiting(rig.store.state()).is_none(),
+        "nothing awaits an answer that cannot come"
+    );
+    rig.store.drain_replies();
+    assert_eq!(
+        replies_settled(rig.store.state()),
+        0,
+        "no reply was left pending"
+    );
+}
+
+/// `/plan task` after a wake: the Mode switch lands, then the write of the task itself is refused
+/// by the Client before it reaches the Daemon. Nothing may be left outstanding — no reply entry
+/// and no submission awaiting — and the store is not stopped: the Daemon is still reachable.
+#[test]
+fn a_plan_task_whose_second_write_is_refused_leaves_nothing_outstanding() {
+    let mut rig = Rig::new();
+    rig.receive(Inbound::Message(ServerMessage::DaemonStopped));
+    rig.wire
+        .wakes_with(Ok(snapshot_of(Session::default(), rig.root)));
+    // The Mode switch goes out; every write after it is refused locally.
+    rig.wire.refuses_writes_after(1);
+
+    let id = rig
+        .store
+        .submit_plan_task("do it".into(), SubmissionSource::Picker);
+
+    assert!(id.is_none(), "the task was not sent");
+    assert!(
+        awaiting(rig.store.state()).is_none(),
+        "no submission awaits an answer that cannot come"
+    );
+    rig.store.drain_replies();
+    assert_eq!(
+        replies_settled(rig.store.state()),
+        0,
+        "the refused request kept no reply"
+    );
+    assert!(
+        !rig.store.is_stopped(),
+        "the Daemon is still reachable: the mode switch landed"
+    );
+    // The refusal shows, and the next command behaves as connected.
+    let summary = stopped(&rig.store).expect("the refusal shows");
+    assert!(
+        matches!(&summary, TurnSummary::Error(message) if message.contains("over the line limit")),
+        "{summary:?}"
+    );
+    rig.wire.allows_writes();
+    assert!(
+        rig.store.set_mode("plan".into()),
+        "a later command goes out"
+    );
+}
+
+/// A wake whose Subagent destination is gone still leaves the Daemon reached: the refusal is a
+/// message, not a stopped Daemon. `/restart`, `/reload` and `/model` go out, and `/exit` asks the
+/// Daemon to shut down.
+#[test]
+fn after_a_wake_whose_subagent_is_gone_the_store_behaves_as_connected() {
+    let mut rig = Rig::new();
+    rig.receive(Inbound::Message(ServerMessage::DaemonStopped));
+    rig.wire
+        .wakes_with(Ok(snapshot_of(Session::default(), rig.root)));
+    let gone = Uuid::new_v4();
+
+    let id = rig.store.submit(
+        "hello".into(),
+        SubmissionSource::Composer {
+            draft: "hello".into(),
+            kind: crate::composer::DraftKind::Prompt,
+            agent: Some(gone),
+        },
+    );
+
+    assert!(id.is_none(), "nothing went to main or to the gone Subagent");
+    assert!(
+        !rig.store.is_stopped(),
+        "the Daemon was reached: the refusal is not a stop"
+    );
+    let summary = stopped(&rig.store).expect("the refusal shows");
+    assert!(
+        matches!(&summary, TurnSummary::Error(message) if message.contains("subagent is gone")),
+        "{summary:?}"
+    );
+    // Every action that needs a Daemon behaves as it does while connected.
+    assert!(rig.store.set_mode("plan".into()), "/plan goes out");
+    assert!(rig.store.reload(), "/reload goes out");
+    assert!(rig.store.set_model("openai/gpt-5.5".parse().unwrap(), None));
+    assert!(rig.store.restart(), "/restart goes out");
+    assert!(
+        rig.calls().iter().any(|call| matches!(
+            &call.call,
+            ClientCall::Shutdown(params) if !params.deliberate
+        )),
+        "the Daemon is asked to shut down: {:?}",
+        rig.calls()
+            .iter()
+            .map(|c| format!("{:?}", c.call))
+            .collect::<Vec<_>>()
+    );
+}

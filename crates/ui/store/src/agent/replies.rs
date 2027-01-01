@@ -201,9 +201,13 @@ pub fn replies_settled(state: &AgentState) -> u64 {
 
 impl AgentStore {
     /// Sends `action` to Session `session_id` as a request under a fresh Request Id and keeps its
-    /// reply receiver. Returns whether the request reached the Agent; a request that did not
-    /// leaves no entry.
-    pub(super) fn send_request(&mut self, session_id: Uuid, action: Action) -> bool {
+    /// reply receiver. `Err` when the request will never be answered — nothing was written, or the
+    /// Daemon cannot be reached — so no reply entry is kept for it.
+    pub(super) fn send_request(
+        &mut self,
+        session_id: Uuid,
+        action: Action,
+    ) -> Result<(), super::remote::Unanswered> {
         let to_root = self.select(Session::id).unwrap_or_default() == session_id;
         let moves_counter = to_root && outcome_bearing(&action);
         let watched = match &action {
@@ -225,8 +229,8 @@ impl AgentStore {
         };
         let request_id = Uuid::new_v4();
         let (reply, receiver) = ReplySender::channel();
-        if !self.remote.send(request_id, session_id, reply, action) {
-            return false;
+        if let Some(unanswered) = self.remote.send(request_id, session_id, reply, action) {
+            return Err(unanswered);
         }
         self.state.replies.pending.insert(
             request_id,
@@ -236,7 +240,7 @@ impl AgentStore {
                 watched,
             },
         );
-        true
+        Ok(())
     }
 
     /// The per-frame drain: settles the replies that arrived and returns what the steps act on.

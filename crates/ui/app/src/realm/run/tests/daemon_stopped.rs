@@ -199,3 +199,68 @@ fn a_refused_action_while_stopped_says_so_and_wakes_nothing() {
         "the draft is kept for a retry"
     );
 }
+
+/// A draft typed in a Subagent's view, sent after a stop: the wake opens a root that no longer
+/// lists the Subagent. Nothing goes to main, the text is still the user's to reach, and the next
+/// command behaves as it does while connected.
+#[test]
+fn a_subagent_draft_whose_subagent_is_gone_keeps_the_text_and_sends_nothing_to_main() {
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let child_id = harness.child(root_id, viewport_child(&root, "Reviewer"));
+    harness.inspect_first_agent();
+    harness.frame();
+    assert_eq!(
+        harness.model.composer_store.borrow().viewed(),
+        Some(child_id),
+        "the Subagent's view has the Composer"
+    );
+    // The user writes in the Subagent's view, then the Daemon is stopped.
+    for ch in "hello".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    assert_eq!(harness.model.composer_text(), "hello");
+    daemon_stopped(&mut harness);
+
+    // A wake whose root no longer lists the Subagent: the draft has nowhere to go.
+    // Only a root with turns has Subagents, so the wake resumes it under its own id.
+    let mut woken = Session::new();
+    woken.set_id_for_test(root_id);
+    wire(&harness).wakes_with(Ok(miso_client::Snapshot::of(0, woken, Vec::new())));
+    harness.key(tuirealm::event::Key::Enter);
+    harness.frame();
+
+    // Nothing went to main, and the refusal is a message rather than a stopped Daemon.
+    let sent = wire(&harness).sent();
+    assert!(
+        !sent.iter().any(|call| matches!(
+            &call.call,
+            miso_client::ClientCall::Request(params)
+                if matches!(&params.action, miso_core::protocol::Action::SubmitComposer { .. })
+        )),
+        "nothing was sent to main: {:?}",
+        sent.iter()
+            .map(|c| format!("{:?}", c.call))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !harness.model.agent.borrow().is_stopped(),
+        "the wake reached a Daemon"
+    );
+    assert!(
+        harness.last_frame().contains("subagent is gone"),
+        "{}",
+        harness.last_frame()
+    );
+    // The text is still the user's: in its own Composer, and not in main's.
+    let composer = harness.model.composer_store.clone();
+    let mut composer = composer.borrow_mut();
+    composer.view(Some(child_id));
+    assert_eq!(composer.draft().to_string(), "hello");
+    composer.view(None);
+    assert_eq!(composer.draft().to_string(), "");
+}
