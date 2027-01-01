@@ -16,7 +16,7 @@ use miso_session::{LiveSession, SessionStore};
 use tokio::sync::oneshot;
 
 /// The Session Store `f`'s roots write to.
-fn store(f: &Fixture) -> SessionStore {
+pub(super) fn store(f: &Fixture) -> SessionStore {
     let launch = f.launch();
     let origin = miso_core::project::SessionOrigin::from_launch(&launch).unwrap();
     let project = Project::from_origin(&origin).unwrap();
@@ -31,18 +31,7 @@ fn finished_child(root: &Session, text: &str) -> Session {
 /// As `finished_child`, with one User Turn per text, so a Subagent's Session can be made to grow
 /// over the line limit on its own.
 fn finished_child_of(root: &Session, texts: Vec<String>) -> Session {
-    let metadata = DelegationMetadata::new(
-        root.id(),
-        "spawn-1".into(),
-        "general".into(),
-        None,
-        DelegatedAssignment {
-            provenance: AssignmentProvenance::DelegatingAssistant,
-            text: "Inspect".into(),
-        },
-        "Inspection".into(),
-    );
-    let mut draft = SessionDraft::new(Session::delegated(Default::default(), metadata));
+    let mut draft = SessionDraft::new(open_child(root));
     for text in texts {
         let turn = draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
@@ -59,6 +48,22 @@ fn finished_child_of(root: &Session, texts: Vec<String>) -> Session {
         })
         .expect("the Assignment settles");
     draft.into_parts().0
+}
+
+/// A Subagent of `root` with no turns yet and its Assignment open.
+pub(super) fn open_child(root: &Session) -> Session {
+    let metadata = DelegationMetadata::new(
+        root.id(),
+        "spawn-1".into(),
+        "general".into(),
+        None,
+        DelegatedAssignment {
+            provenance: AssignmentProvenance::DelegatingAssistant,
+            text: "Inspect".into(),
+        },
+        "Inspection".into(),
+    );
+    Session::delegated(Default::default(), metadata)
 }
 
 /// A root Session with one answer, its log on disk, and its id.
