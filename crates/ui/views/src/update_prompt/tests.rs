@@ -74,7 +74,7 @@ impl Rig {
 fn each_choice_sends_its_command() {
     let choices: [(char, &[&str]); 3] = [
         ('1', &["Install"]),
-        ('2', &["SelfUpdate(Auto)", "Install"]),
+        ('2', &["SelfUpdate(Auto)"]),
         (
             '3',
             &["Skip { version: Version { major: 0, minor: 3, patch: 0 } }"],

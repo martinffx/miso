@@ -97,10 +97,8 @@ impl UpdatePrompt {
             let mut agent = self.agent.borrow_mut();
             match option {
                 0 => agent.send_self_update(SelfUpdateParams::Install),
-                1 => {
-                    agent.set_setting(Setting::SelfUpdate(SelfUpdateSetting::Auto))
-                        && agent.send_self_update(SelfUpdateParams::Install)
-                }
+                // `auto` does the installing, so one that is not saved installs nothing.
+                1 => agent.set_setting(Setting::SelfUpdate(SelfUpdateSetting::Auto)),
                 _ => agent.send_self_update(SelfUpdateParams::Skip { version }),
             }
         };

@@ -64,8 +64,28 @@ fn with_auto_a_release_is_installed_and_the_tui_moves_over_with_its_draft_and_mo
 
 #[test]
 fn with_ask_nothing_is_downloaded_until_update_is_chosen_and_then_the_tui_moves_over() {
+    let published = asked_then("\r");
+
+    assert!(!saved_auto(&published));
+}
+
+#[test]
+fn always_saves_auto_which_installs_the_release_on_offer() {
+    let published = asked_then("2");
+
+    assert!(saved_auto(&published));
+}
+
+fn saved_auto(published: &Published) -> bool {
+    let config =
+        std::fs::read_to_string(published.home.config_dir().join("miso.toml")).expect("miso.toml");
+    config.contains("update = \"auto\"")
+}
+
+/// Answers the Update Prompt with `choice` and waits for the TUI to move over.
+fn asked_then(choice: &str) -> Published {
     let published = Published::new();
-    let _stop = StopDaemon(&published.home);
+    let stop = StopDaemon(&published.home);
     let asked = || {
         let asked = published.asked.lock();
         asked.unwrap_or_else(PoisonError::into_inner).clone()
@@ -90,7 +110,7 @@ fn with_ask_nothing_is_downloaded_until_update_is_chosen_and_then_the_tui_moves_
         .gate
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    tui.type_in("\r");
+    tui.type_in(choice);
     harness::eventually("the archive is asked for", || {
         asked().iter().any(|path| path == ARCHIVE).then_some(())
     });
@@ -98,4 +118,6 @@ fn with_ask_nothing_is_downloaded_until_update_is_chosen_and_then_the_tui_moves_
     drop(held);
 
     moves_over(&published, &mut tui);
+    drop(stop);
+    published
 }

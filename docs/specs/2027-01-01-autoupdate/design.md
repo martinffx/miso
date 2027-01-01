@@ -123,7 +123,7 @@ Business logic is the state's transitions and `is_running_command`, both pure. U
 
 ### Rules
 
-- **Check.** The Daemon checks when it starts, if the last check is more than 24 hours old, and then daily. It does nothing for a source build or with `off`. A failed check is logged and retried at the next daily check.
+- **Check.** The Daemon checks when it starts, if the last check is more than 24 hours old, and then daily. A release it already knows of is announced first, so a TUI that starts the Daemon asks about it. It does nothing for a source build or with `off`. A failed check is logged and retried at the next daily check.
 - **Newer only.** A release counts only if its version is higher than the running build's and than one already installed.
 - **Install.** Take the lock. Download the archive and checksum of that exact version. Check the SHA-256. Unpack only the `miso` entry, with a size limit, into a temporary file beside the installed binary. Make it executable and sync it. Run it with `--version` and require the expected version. Rename it into place.
 - **What blocks a restart.** A tool call that is running or under automated review, a `!` command, or a prompt that is still being accepted, in any root or Subagent; and any turn of an ACP agent, which cannot be continued. Waiting approvals, questions, plan reviews and streaming answers do not.
@@ -178,7 +178,7 @@ It has a `/config` row and no environment variable.
 | `update` | Client to Daemon | `check`, `install` or `skip{version}`. `miso update` sends `check` after installing |
 
 - The status waits for `attach` because a Client drops notifications while it waits for the answers to `open` and `attach`.
-- "Always update automatically" saves `update = "auto"` with the existing settings action, then sends `install`.
+- "Always update automatically" sends the existing settings action and nothing else. The Daemon saves `update = "auto"` itself, whatever the Session runs on, and turning `auto` on installs the release on offer. If the save fails, nothing installs and the TUI shows the reason.
 - `open` gains a start that reopens an empty Session under a given id. An older Daemon refuses it, and the editor thread then ends as today.
 - These are additions. An older Client ignores the notification and an older Daemon answers `method not found`, so they do not raise `MIN_SUPPORTED`.
 

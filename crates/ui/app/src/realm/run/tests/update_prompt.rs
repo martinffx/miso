@@ -2,7 +2,8 @@
 
 use super::*;
 use miso_client::{Inbound, SelfUpdateStatus, ServerMessage, ServerResult};
-use miso_core::config::ConfigState;
+use miso_core::config::{ConfigState, SelfUpdateSetting, Setting};
+use miso_core::protocol::Reply;
 use miso_ui_store::agent::remote::fake::FakeConnection;
 use miso_ui_store::screen::PromptKind;
 use miso_ui_store::test_support::answered;
@@ -126,4 +127,39 @@ fn a_stopped_daemon_hides_it() {
     let frame = arrives(&mut harness, stopped);
 
     assert_eq!(shown(&harness), None, "{frame}");
+}
+
+#[test]
+fn a_newer_release_found_while_it_is_open_takes_the_others_place() {
+    let mut harness = harness();
+    told(&mut harness, available());
+
+    let newer = SelfUpdateStatus::Available {
+        version: "0.4.0".parse().unwrap(),
+    };
+    told(&mut harness, newer);
+    let frame = harness.frame();
+
+    assert_eq!(shown(&harness), Some(PromptKind::Update), "{frame}");
+    assert!(frame.contains("miso 0.4.0 is available"), "{frame}");
+    assert!(!frame.contains(OFFER), "{frame}");
+}
+
+#[test]
+fn an_update_setting_that_is_not_saved_says_why() {
+    let mut harness = harness();
+    let auto = Setting::SelfUpdate(SelfUpdateSetting::Auto);
+    harness.model.agent.borrow_mut().set_setting(auto);
+    let id = wire(&harness).sent().last().expect("a save").id;
+    let failed = Reply::Failed {
+        message: "the config file is read-only".into(),
+    };
+
+    let frame = arrives(&mut harness, answered(id, ServerResult::Reply(failed)));
+
+    assert!(
+        frame.contains("Could not save the update setting"),
+        "{frame}"
+    );
+    assert!(frame.contains("read-only"), "{frame}");
 }

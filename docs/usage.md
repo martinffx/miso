@@ -429,7 +429,7 @@ Set `update` in `miso.toml`, or in [`/config`](#the-config-prompt):
 | `update` | What happens |
 | --- | --- |
 | `"ask"` (default) | Miso asks before it downloads anything |
-| `"auto"` | Miso installs a new release without asking |
+| `"auto"` | Miso installs a new release without asking, and one already on offer as soon as you choose this |
 | `"off"` | Miso checks only when you run `miso update` or `/update` |
 
 The daemon checks when it starts, if the last check is more than a day old, and

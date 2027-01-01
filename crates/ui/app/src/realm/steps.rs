@@ -208,6 +208,13 @@ pub(super) fn observe(
         agent.borrow_mut().clear_pending_model();
         show_failure(agent, ui, message);
     }
+    if let Some(reason) = settled.self_update_failure.take() {
+        show_failure(
+            agent,
+            ui,
+            format!("Could not save the update setting: {reason}"),
+        );
+    }
     agent.borrow_mut().pin_root();
     // A refused Cancel leaves its turn running, so the hold it set has nothing to wait for.
     if settled.cancel_refused {
@@ -327,8 +334,9 @@ pub(super) fn shown_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> 
     true
 }
 
-/// The Update Prompt step: opens it for the release the store offers, and closes it once the
-/// Self-Update has moved on, as after another Miso's answer. A stop forgets the status, so the
+/// The Update Prompt step: opens it for the release the store offers, asks about a newer one in
+/// its place when the daily check finds that while it is open, and closes it once the Self-Update
+/// has moved on, as after another Miso's answer. A stop forgets the status, so the
 /// prompt is kept, hidden, until the Daemon says again.
 pub(super) fn update_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
     let offer = agent.borrow_mut().take_update_offer();
@@ -338,11 +346,14 @@ pub(super) fn update_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
     let Some(version) = ui.borrow().select(update_offered) else {
         return;
     };
-    let asked_about = SelfUpdateStatus::Available { version };
-    let moved_on =
-        (agent.borrow().self_update()).is_some_and(|update| update.status != asked_about);
-    if moved_on {
-        ui.borrow_mut().dispatch(UiAction::CloseUpdate);
+    let status = agent.borrow().self_update().map(|u| u.status.clone());
+    match status {
+        None => {}
+        Some(SelfUpdateStatus::Available { version: now }) if now == version => {}
+        Some(SelfUpdateStatus::Available { version: now }) => {
+            ui.borrow_mut().dispatch(UiAction::OpenUpdate(now));
+        }
+        Some(_) => ui.borrow_mut().dispatch(UiAction::CloseUpdate),
     }
 }
 
