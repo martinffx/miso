@@ -1,0 +1,132 @@
+{
+  "feature": "plan-mode-followups",
+  "spec": "docs/specs/2027-01-01-plan-mode-followups/design.md",
+  "goal": "The next release refuses peers it cannot talk to, editors show how a prompt really ended, and two smaller Plan Mode faults are gone.",
+  "preserved_behavior": [
+    "Session Logs from v0.1.0 still load.",
+    "claude-agent knows nothing about Miso and keeps its own version.",
+    "A Cancel or Dismiss ends an editor prompt as cancelled.",
+    "An answered editor prompt ends as finished after a restart."
+  ],
+  "delivery": [
+    {
+      "branch": "fix/plan-mode-leftovers",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Follow-ups",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Refuse v0.1.0 peers",
+          "tracker": "miso-e82n, miso-f39",
+          "depends_on": [],
+          "description": "Set the workspace version, the miso entries of Cargo.lock and MIN_SUPPORTED to 0.2.0. Replace the list in the MIN_SUPPORTED comment with the rule and what 0.2.0 covers. Amend ADR-0006 and the ADRs that say the minimum is still to be raised.",
+          "files": {
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/client/hello/tests.rs",
+              "src/app/remote/tests.rs",
+              "docs/adr/0006-*.md",
+              "docs/adr/0018-os-native-shell-sandbox.md",
+              "docs/adr/0022-mcp-servers.md",
+              "docs/adr/0026-plan-tool.md"
+            ]
+          },
+          "acceptance": [
+            "A v0.1.0 Daemon is DaemonTooOld.",
+            "A v0.1.0 Client is ClientTooOld.",
+            "MIN_SUPPORTED is never above the package version."
+          ]
+        },
+        {
+          "id": "T2",
+          "name": "End a prompt waiting for a result with the right reason",
+          "tracker": "miso-d7zx",
+          "depends_on": [],
+          "description": "In `loaded`, give a prompt waiting for a Delegated Result that went back to Pending the ending in the design's table. Correct the ACP design if its text differs.",
+          "files": {
+            "modify": [
+              "crates/daemon/client/src/follow/prompt.rs",
+              "crates/daemon/acp/src/tests/restart.rs",
+              "docs/specs/2026-12-16-miso-acp/design.md"
+            ]
+          },
+          "acceptance": [
+            "Each row of the table, through the editor.",
+            "An answered prompt still ends as finished."
+          ]
+        },
+        {
+          "id": "T3",
+          "name": "Count a plan decision as steering",
+          "tracker": "miso-7jya",
+          "depends_on": [
+            "T2"
+          ],
+          "description": "decided_between also counts the waiting Plan Review.",
+          "files": {
+            "modify": [
+              "crates/daemon/client/src/follow/prompt/read.rs",
+              "crates/daemon/acp/src/tests/"
+            ]
+          },
+          "acceptance": [
+            "Revise and Approve keep a queued editor prompt open until its own answer.",
+            "Dismiss and Cancel end it as cancelled."
+          ]
+        },
+        {
+          "id": "T4",
+          "name": "Start Claude under the spawn lock",
+          "tracker": "miso-z0ct",
+          "depends_on": [],
+          "description": "Move spawn_lock to miso-core. ClaudeProcess::start takes the lock as an argument and holds it only while spawning.",
+          "files": {
+            "modify": [
+              "crates/core/src/",
+              "crates/agent/tools/src/tools/shell.rs",
+              "crates/agent/tools/src/mcp/stdio.rs",
+              "crates/claude-agent/src/process.rs",
+              "crates/claude-agent/tests/",
+              "crates/provider/claude/src/claude_agent.rs"
+            ]
+          },
+          "acceptance": [
+            "A Claude start waits while another spawn holds the lock.",
+            "The lock is free during the handshake."
+          ]
+        },
+        {
+          "id": "T5",
+          "name": "Count sound marks as drawn in the Views",
+          "tracker": "miso-cfba",
+          "depends_on": [],
+          "description": "Make text::width and text::cells public and use them where a View measures text from a person or a file. which_key.rs only if its labels can come from config.",
+          "files": {
+            "modify": [
+              "crates/ui/components/src/text.rs",
+              "crates/ui/views/src/"
+            ]
+          },
+          "acceptance": [
+            "Copying a draft with sound marks adds no spaces.",
+            "A Tab, approval tab labels and plan rows line up with sound marks."
+          ]
+        }
+      ]
+    }
+  ]
+}
