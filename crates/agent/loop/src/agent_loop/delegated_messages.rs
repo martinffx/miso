@@ -153,6 +153,17 @@ impl Sending {
                 ),
             };
         }
+        if matches!(
+            child.runtime(),
+            miso_core::types::SessionRuntime::Acp { .. }
+        ) && matches!(
+            message.from,
+            Sender::UserShellCall | Sender::User { skill: Some(_) }
+        ) {
+            return live.record_rejection(Rejection::DeliveryFailed(
+                "ACP Subagents accept plain text only. Shell commands and Miso Skills are unavailable.".into(),
+            ));
+        }
         // Put aside before anything is committed, so the record is written as it comes.
         let parked = live.suspend_request();
         if !live.change(|draft| {

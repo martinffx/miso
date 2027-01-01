@@ -65,6 +65,7 @@ fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
         kind: SessionKind::root(),
+        runtime: Arc::default(),
         active_plan: None,
         todos: imbl::Vector::new(),
         usage: SessionUsage::default(),

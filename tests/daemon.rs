@@ -41,6 +41,73 @@ use std::time::Duration;
 /// A negative assertion waits this long for a message that must not come.
 const QUIET: Duration = Duration::from_millis(300);
 
+#[tokio::test]
+async fn delegation_relay_maps_stdio_and_exits_on_revocation_even_with_stdin_open() {
+    use miso_core::acp::Relay;
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+    let (relay, mut feed) =
+        miso_tools::listen_for_delegation(miso_agent::delegation_definition(&Default::default()))
+            .unwrap();
+    let mut launch = Command::new(env!("CARGO_BIN_EXE_miso"));
+    launch
+        .arg(Relay::COMMAND)
+        .arg(&relay.socket)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let exercise = async {
+        let rejected = launch.status().await.unwrap();
+        assert!(!rejected.success());
+        assert!(!*feed.available.borrow());
+        let mut child = launch.env(Relay::KEY, &relay.secret).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"scripted","version":"1"}
+        }});
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        for request in [init, ready, list] {
+            input
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            if let Some(id) = request.get("id") {
+                let line = output
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("relay closed early");
+                assert!(!line.contains(&relay.secret));
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(&frame["id"], id);
+                if id == 2 {
+                    let tools = frame["result"]["tools"].as_array().unwrap();
+                    assert_eq!(tools.len(), 1);
+                    assert_eq!(tools[0]["name"], "subagent");
+                    assert!(
+                        tools[0]["description"]
+                            .as_str()
+                            .unwrap()
+                            .contains("general")
+                    );
+                }
+            }
+        }
+        feed.available.wait_for(|b| *b).await.unwrap();
+        drop(relay.lease);
+        assert!(child.wait().await.unwrap().success());
+        assert!(output.next_line().await.unwrap().is_none());
+    };
+    tokio::time::timeout(Duration::from_secs(8), exercise)
+        .await
+        .expect("relay hung");
+}
+
 fn set_mode(client: &mut harness::Conn, id: uuid::Uuid, mode: &str) {
     let reply = client.request(id, json!({ "SetMode": mode }));
     assert!(reply.get("Accepted").is_some(), "{reply}");

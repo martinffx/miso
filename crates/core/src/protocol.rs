@@ -163,6 +163,11 @@ pub enum Action {
         tool_item_id: ItemId,
         response: Box<UserMessage>,
     },
+    /// Answer one CLI-owned request on the addressed Session. None withdraws it.
+    ExternalPermission {
+        request_id: ItemId,
+        option_id: Option<String>,
+    },
     /// Decide one waiting call: approving starts it, denying settles it.
     ToolApproval {
         tool_item_id: ItemId,

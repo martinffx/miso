@@ -124,7 +124,14 @@ fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
     );
     AgentsMoved {
         children,
-        delivery: children || turns,
+        delivery: children
+            || turns
+            || moved(
+                previous,
+                now,
+                |s| s.live().external_permissions().clone(),
+                Arc::ptr_eq,
+            ),
     }
 }
 
@@ -192,9 +199,13 @@ pub(super) fn observe(
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
 ) -> Observed {
-    let settled = agent.borrow_mut().drain_replies();
+    let mut settled = agent.borrow_mut().drain_replies();
     if settled.review_accepted {
         dispatch_turn(ui, TurnAction::ReviewAccepted);
+    }
+    if let Some(message) = settled.model_failure.take() {
+        agent.borrow_mut().clear_pending_model();
+        show_failure(agent, ui, message);
     }
     agent.borrow_mut().pin_root();
     // A refused Cancel leaves its turn running, so the hold it set has nothing to wait for.

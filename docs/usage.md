@@ -28,6 +28,7 @@ see the [release notes](https://github.com/martinffx/miso/releases).
   - [Subagents](#subagents) (`agents/`, `.miso/agents/`)
   - [Skills](#skills) (`.agents/skills/`)
   - [Providers and models](#providers-and-models)
+  - [Running an external agent](#running-an-external-agent)
   - [Shell permission rules](#shell-permission-rules)
   - [Yolo Mode](#yolo-mode)
   - [MCP servers](#mcp-servers)
@@ -370,7 +371,10 @@ Miso's own agent, even while you view a Subagent. It uses the current width and
 open in the main transcript. The summary follows. Text still streaming prints as
 it stands. Output that is not a terminal gets plain text.
 
-Every root Session records its Model ID, and resuming
+An [ACP Session](#running-an-external-agent) can continue only in the recorded
+CLI conversation. The following provider fallback applies to native Sessions.
+
+Every native root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
 your current config; a Session saved before this change has no Model ID and uses your config. A Session whose profile was removed from the config resumes on the default model.
 If that provider has no credential (you logged out, or the variable is unset), or its login has
@@ -413,6 +417,9 @@ start the daemon.
 by itself when you log in.
 
 ### After a restart or crash
+
+For an [external agent](#running-an-external-agent), check the transcript before
+retrying interrupted work. The restart rules below describe native Sessions.
 
 `miso stop`, `miso restart`, `/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
 in the middle of whatever it is doing. The next daemon carries that work on, for
@@ -608,6 +615,8 @@ the login separately.
 
 ## Using Miso from an editor (ACP)
 
+To drive a coding CLI from Miso, see [Running an external agent](#running-an-external-agent).
+
 `miso acp` lets an editor that speaks the Agent Client Protocol (ACP v1) drive Miso.
 The editor starts it and talks to it over stdio; it is another Client of the daemon, so
 editor threads and terminal Sessions are the same Sessions.
@@ -684,6 +693,9 @@ Known limits:
 - Rare gaps during a reconnect can end a prompt early or show it as another Client's.
 
 ## Tools
+
+These are Miso's native tools. An [external CLI](#running-an-external-agent)
+controls its own tools and sandbox.
 
 | Tool | Purpose | Modes |
 | --- | --- | --- |
@@ -1094,7 +1106,8 @@ running, and file changes are not undone. Cancelling the root stops all children
 and suppresses automatic continuation. `/clear` also stops them, unless another
 terminal or editor still has the Session open. `/quit` leaves them working.
 
-Child transcripts stay inspectable after completion or restart. A child cut off
+Child transcripts stay inspectable after completion or restart. An interrupted
+[ACP child](#reopening-an-acp-session) waits for explicit input. A native child cut off
 by a restart or crash [continues](#after-a-restart-or-crash) its assignment. One
 that cannot be reopened ends interrupted and the root carries on. An idle child
 starts again only on a message from you or the assistant.
@@ -1613,7 +1626,10 @@ current provider, model, reasoning effort, Mode, allowed tools, and loaded
 `AGENTS.md`. Each child starts with fresh context, without the root's conversation, and
 works through one Assignment at a time. Children cannot launch children or use `question`.
 
-Every child starts with Miso's built-in `subagent.md`. Miso appends the role
+An [ACP Subagent](#delegating-over-acp) runs its own tools. The rules below
+for shell commands, file access and skills apply to native children.
+
+Every native child starts with Miso's built-in `subagent.md`. Miso appends the role
 instructions from the [custom agent](#custom-agents) body, if present, then the
 planning-only restriction in Plan Mode, then the loaded [instruction files](#instruction-files).
 The parent's configured Mode Prompt stays with main.
@@ -1647,7 +1663,7 @@ child's view act on main's Session, not the child's.
 
 ### Progress nudges
 
-Every Subagent, including a custom agent, gets guidance to use what it has
+Every native Subagent, including a custom agent, gets guidance to use what it has
 learned, change course when stuck and report blockers to main.
 
 Every five minutes of model streaming time, Miso checks progress just before
@@ -1769,13 +1785,24 @@ rejected, not truncated.
 
 ## Providers and models
 
-A model is named by its **Model ID**: the provider, a slash, then the model sent to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model` all take a Model ID. Any model ID the provider serves works in all three. `/model` and `/config` list models from the [models.dev](https://models.dev) cache, read when each client starts and again on `/reload`: on a first run, before the cache is fetched, `/model` lists only the active model and the extra `models` of configured profiles, and the full list appears after the next `/reload` or restart.
+A **Model ID** starts with a provider and a slash, followed by the model, for example
+`openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names
+the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model`
+all take a Model ID.
+
+An [ACP profile](#running-an-external-agent) gets its model choices from the CLI.
+For HTTP providers, `/model` and `/config` read the [models.dev](https://models.dev)
+cache at startup and on `/reload`. Before the first fetch, `/model` lists the active
+model and extra `models` from configured HTTP profiles. The full list appears
+after the next `/reload` or restart. You can enter a provider's Model ID in the
+file, environment or agent definition even when the cache lacks it.
 
 | Provider | Set up with |
 | --- | --- |
 | `openai` | `miso auth openai`, or `OPENAI_API_KEY` |
 | `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
-| a configured profile | a `[providers.<name>]` entry and the environment variable named in `credential` |
+| a configured HTTP profile | a `[providers.<name>]` entry and the environment variable named in `credential` |
+| an [ACP profile](#running-an-external-agent) | a trusted CLI command in `miso.toml` and the CLI's own login |
 | `claude-agent` | install [Claude Code](https://code.claude.com/docs) and run `claude auth login`; see [Claude plans](#claude-plans) |
 
 `miso auth logout <provider>` removes a saved credential for `openai` or `openrouter`. Environment variables are unaffected.
@@ -1815,11 +1842,14 @@ own. In a child's view, Esc returns to main and Ctrl+C stops that child the same
 way. An Auto Approval review waits too, and its tool row keeps reading
 `reviewing…`. `miso acp` shows nothing while it waits.
 
-This covers `openai`, `openrouter` and configured providers. Claude Code does its
+This covers `openai`, `openrouter` and configured HTTP providers. Claude Code does its
 own retrying for `claude-agent`. An error in a reply that has already started is
 not retried.
 
 ### Configured providers
+
+For a local CLI that speaks ACP, see [Running an external agent](#running-an-external-agent).
+The following settings and switching rules apply to HTTP providers.
 
 Any provider that speaks the OpenAI Responses or Chat Completions API can be added as a `[providers.<name>]` table in `miso.toml`. The table name is the profile's name: non-empty, without `/`, and not `openai`, `openrouter`, `openai_oauth` or `openai_api_key`. Select one of its models with `/model`, set `model` to a Model ID, or name the profile with `provider`. `MISO_PROVIDER` pairs with the file's `model`: to switch to a configured profile by environment, set `MISO_MODEL` (for example `MISO_MODEL=cf/<model>`).
 
@@ -1847,7 +1877,16 @@ A profile named without a model (`provider = "cf"`) uses a built-in profile's ow
 
 Example entries for Cloudflare AI Gateway, Modal, Fireworks, Together, Groq, DeepInfra, Cerebras, Nebius Token Factory, Baseten, OpenCode Go and OpenCode Zen are in [docs/providers.md](providers.md).
 
-`/model` lists one `provider/model` row for every model of every provider that has a credential. A provider without one is left out, except `claude-agent`, which is always listed: Miso cannot tell whether your `claude` login works. The model in use comes first, then your recent `/model` picks, newest first, then the rest alphabetically. The last 20 picks are kept in `recent-models.json` in the state directory (`$XDG_STATE_HOME/miso`, or `~/.local/state/miso`) and shared by every running Miso. A pick saves as the Saved Default when a config is loaded and the key is not env-locked; otherwise it applies to the current run only. The Status Bar shows the model's name without its provider.
+`/model` lists one `provider/model` row per model for HTTP providers with a
+credential. Miso also lists ACP profiles and `claude-agent`. Each CLI checks
+its own login when you use it. The active model comes first, then your recent
+`/model` picks, newest first, then the rest alphabetically. Miso shares the last
+20 picks across runs through `recent-models.json` in the state directory
+(`$XDG_STATE_HOME/miso`, or `~/.local/state/miso`).
+
+A pick saves as the Saved Default when a config is loaded and the key is
+unlocked. Otherwise it applies to the current run only. In native Sessions
+the Status Bar shows the model's name without its provider.
 
 Changing the model within the current provider works at any time. Changing provider only works while the assistant is idle (otherwise: "finish or stop the current turn first"). If the new provider's credential cannot be resolved the switch fails and nothing changes. A Session opened without a credential for its provider leaves it the same way: pick a model of another provider (or, after logging in, of the same one) with `/model`. Running child agents keep the provider they launched with. Reasoning from one provider is not replayed to another; switching back restores the earlier provider's reasoning.
 
@@ -1885,6 +1924,104 @@ model = "claude-agent/claude-opus-5-5"
 - **History.** `claude` keeps running between messages and closes after 5 idle minutes. After that,
   and after a cancel, a restart, or a change of Mode, model or provider, Miso resends the
   conversation as text. That uses more of your plan on long Sessions.
+
+## Running an external agent
+
+Choose an [ACP profile](providers.md#external-agents-over-acp) to run a coding
+CLI as Main. The CLI manages its own login, context and tools.
+Miso sends each new prompt and shows the text, reasoning and tool
+activity the CLI reports. Use plain text for your prompts. Commands such as
+`!git status` and `/plan` are unavailable in an ACP conversation. To connect an
+editor to Miso, use [`miso acp`](#using-miso-from-an-editor-acp).
+
+### Choosing a CLI and model
+
+Define the executable in your own [`miso.toml`](#misotoml). Set `type = "acp"`,
+`command` to an executable name or path and optional `args` to a list of literal
+strings. Miso starts it directly in the workspace with the Session's environment.
+Use a trusted executable and keep credentials out of the arguments. If the
+CLI reports an authentication error, sign in through that CLI and try again.
+
+After editing the file, run `/reload` in a native Session or restart Miso.
+Choose a profile with `/model`. The picker lists it even if the command is
+missing or you still need to sign in.
+
+For example, `codex/default` leaves the initial model to the CLI. The active
+profile also lists models the CLI offers. A named model must appear in that
+list and the CLI must confirm the selection. Use `/config` to save a default
+or `MISO_MODEL=codex/default miso` for one run. ACP profiles cannot serve as
+the [Decision Model](#environment-variables).
+
+Switching between a native provider and an ACP profile, or between two ACP
+profiles, opens a new Session for you. Other Clients stay in the old one.
+If the switch fails, you stay there too. Changing models within the same
+ACP profile keeps the conversation.
+
+### CLI permissions
+
+The Status Bar identifies the profile that runs tools. Check its access to files,
+commands and the network before you send work. Miso's shell sandbox, approval
+rules and Modes cover actions Miso runs. The CLI enforces its own policy.
+Review its sandbox settings even in a folder you marked untrusted in Miso.
+
+When you see **CLI controls execution**, choose one of the CLI's numbered
+options or press Esc to withdraw the request. A persistent choice applies
+in that CLI. Miso forwards the first valid answer to the requesting Session.
+`miso -p` cancels external permission requests, including in Yolo Mode.
+
+Press Esc while the CLI works to request cancellation. If it fails to respond,
+Miso closes the process. Reopen the Session to continue and check for partial
+changes before retrying.
+
+### Delegating over ACP
+
+To use an external agent under a native Main, save this example as
+`~/.config/miso/agents/researcher.md` beside your other [agent definitions](#custom-agents).
+It uses the `codex` profile from the [examples](providers.md#external-agents-over-acp).
+
+```markdown
+---
+description: Investigate a technical question
+model: codex/default
+---
+Report the evidence for your answer and identify any uncertainty.
+```
+
+In Code Mode, ask Main to delegate a question to `@researcher`. An agent
+definition can select a configured profile. Only your user config can supply
+the command. Review project definitions before use, since they can select
+your CLI. Miso refuses an ACP child in a restricted Mode or with a `tools`
+list. Send plain text to the child. Miso sends `@file` as text and rejects
+shell commands and explicit Skill requests addressed to that child.
+
+An ACP Main can delegate when the Status Bar shows `delegation available`.
+The CLI must accept the MCP server Miso offers and list its tools. Miso gives
+the Main CLI a single-use key. Only use a CLI you trust to keep that key private
+and pass it only to Miso's relay through the relay's environment.
+
+The server exposes only `subagent` for that Main. Miso revokes access when
+the CLI exits or the Session closes. Subagents receive no relay.
+Miso applies its usual delegation rules to each call.
+
+Main receives the child ID and can keep working. You can [watch the child](#watching-children),
+message it or stop it. A busy ACP child reads follow-ups between prompts.
+Results reach Main in Session order. A completed assignment wakes an idle
+Main or waits for the current prompt to finish. If you stop Main, pending
+results wait for your next message.
+
+### Reopening an ACP Session
+
+With `--continue` or `--resume`, Miso asks the recorded profile to reopen
+the same conversation. It tries `session/resume` when advertised, or
+`session/load` if the CLI offers only loading. Keep the profile name bound to
+the same agent. If you removed it, restore it and reopen the Session.
+If the ID expired or the CLI lacks recovery support, you can still read
+the transcript and start a fresh Session with `/model` on another profile.
+
+After a crash or an unconfirmed stop, check what the CLI already did before
+you send another prompt. Miso marks uncertain work as interrupted and never
+automatically resends it. You can still inspect the child's result if delivery
+to Main was interrupted.
 
 ## Shell permission rules
 

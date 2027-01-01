@@ -39,7 +39,9 @@ impl ShownSettings {
         }
         // A root with no configuration yet has not opened, so its Model was never shown.
         let opened = root.live().config().is_some();
-        if self.model.is_none() && opened && root.is_root_without_turns() {
+        // Picking a Model of another runtime opens another Session, so none is asked for there.
+        let native = root.runtime().is_native();
+        if self.model.is_none() && opened && native && root.is_root_without_turns() {
             self.model = stored_model(root).cloned();
         }
         self
@@ -110,9 +112,58 @@ fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bool {
 fn reload_lost_model(root: &Session, shown: &ModelId) -> bool {
     let given = stored_model(root);
     given != Some(shown)
+        && root.runtime().is_native()
         && root.is_root_without_turns()
         && root
             .live()
             .config()
             .is_none_or(|config| given.is_some_and(|given| *given == config.effective_model()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miso_core::config::ConfigState;
+    use miso_core::types::event::SessionDraft;
+    use miso_core::types::{CallSettings, LiveChange};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    /// A root with no turns on its configured Model, as a reload gives it.
+    fn opened(external: bool) -> Session {
+        let config = ConfigState::for_test(Default::default(), Path::new("/unused/miso.toml"));
+        let model = config.effective_model();
+        let provider = model.provider();
+        let mut draft = SessionDraft::new(Session::new());
+        draft.replace_settings(CallSettings::with_model(model));
+        draft.emit(LiveChange::Config(Arc::new(config)));
+        if external {
+            let id = "external".to_owned().try_into().unwrap();
+            draft
+                .apply_decider(|root| root.bind_acp(provider, id))
+                .unwrap();
+        }
+        draft.session().clone()
+    }
+
+    #[test]
+    fn an_acp_model_is_not_restored() {
+        assert_eq!(ShownSettings::default().or_of(&opened(true)).model, None);
+        assert!(
+            ShownSettings::default()
+                .or_of(&opened(false))
+                .model
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_model_is_not_restored_onto_an_acp_session() {
+        let shown = || ShownSettings {
+            model: Some("openai/other".parse().unwrap()),
+            ..ShownSettings::default()
+        };
+        assert_eq!(shown().ask_model(&opened(true)), None);
+        assert!(shown().ask_model(&opened(false)).is_some());
+    }
 }

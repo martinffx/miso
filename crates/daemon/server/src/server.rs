@@ -4,7 +4,7 @@
 //! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
 //! hold up the requests after it. `open`, `attach`, Build Fresh and `/clear` are answered inline: the Server
-//! reads no further message until each is done. A retry with the same id is answered by the
+//! dispatches no further message until each is done. A retry with the same id is answered by the
 //! root's own index, so it never acts twice; `/clear` and Build Fresh move a Client and are
 //! deduplicated per stream.
 //!
@@ -37,7 +37,7 @@
 //! `/clear` and Build Fresh move only the caller: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::{self, Future};
 use std::io;
 use std::ops::RangeInclusive;
@@ -71,6 +71,7 @@ mod attach;
 mod follow;
 mod plan_handoff;
 mod read;
+mod runtime_switch;
 pub(crate) mod shutdown;
 
 use shutdown::Shutdown;
@@ -171,15 +172,35 @@ impl Server {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
         let mut writer = Writer::with_max_line(writer, self.max_line);
         let mut serving = Serving::new(&self.registry, &self.version);
-        loop {
+        // Read ahead during startup to notice EOF, keeping pipelined calls in wire order.
+        let mut queued = VecDeque::new();
+        'connection: loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
             let response = tokio::select! {
                 biased;
                 // First, so a stop takes this connection before a call, a reply owed or an
                 // update: the stop is a crash, and nothing is drained first.
                 () = notice.stopped() => break,
-                incoming = reader.next(), if accepting => match incoming? {
+                incoming = async { match queued.pop_front() {
+                    Some(next) => Ok(Some(next)),
+                    None => reader.next().await,
+                } }, if accepting => match incoming? {
                     None => return Ok(()),
+                    Some(Ok(message)) if opens_runtime(&message.call, &serving.stage) => {
+                        let available = MAX_IN_FLIGHT - serving.pending.len();
+                        let mut open = serving.handle(message).boxed();
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = notice.stopped() => break 'connection,
+                                result = &mut open => break result,
+                                next = reader.next(), if queued.len() < available => {
+                                    let Some(next) = next? else { return Ok(()) };
+                                    queued.push_back(next);
+                                }
+                            }
+                        }
+                    }
                     Some(Ok(message)) => serving.handle(message).await,
                     Some(Err(fault)) => Some(fault.into()),
                 },
@@ -522,6 +543,21 @@ impl<'a> Serving<'a> {
             self.answered.insert(id, reply.clone());
             return Some(reply_message(id, reply));
         }
+        if session_id == attached.session_id()
+            && let Some(reply) = runtime_switch::select(attached, id, &action).await
+        {
+            if matches!(
+                reply,
+                Reply::Accepted {
+                    outcome: Some(Outcome::NewSession { .. }),
+                    ..
+                }
+            ) {
+                self.follow = None;
+            }
+            self.answered.insert(id, reply.clone());
+            return Some(reply_message(id, reply));
+        }
         if session_id == attached.session_id() && is_clear(&action, attached) {
             let reply = start_new(attached).await;
             if matches!(reply, Reply::Accepted { .. }) {
@@ -601,6 +637,20 @@ fn scan_failed(what: &str, error: &tokio::task::JoinError) -> RpcError {
 /// The next message of the Client's follow, or `None` when there is nothing more to follow.
 async fn next_update(follow: &mut Option<Follow>) -> Option<ServerMessage> {
     follow.as_mut()?.next().await
+}
+
+/// Calls that can block on a new CLI handshake. Abandon them on disconnect.
+fn opens_runtime(call: &ClientCall, stage: &Stage) -> bool {
+    match call {
+        ClientCall::Open(_) => true,
+        ClientCall::Request(RequestParams { action, .. }) => {
+            matches!(
+                action,
+                Action::SetModel(_) | Action::SetSetting(miso_core::config::Setting::Model(_))
+            ) || matches!(stage, Stage::Open(attached) if is_clear(action, attached))
+        }
+        _ => false,
+    }
 }
 
 /// Whether `action` is a Composer submission the loop would resolve to `/clear`, classified by

@@ -1,7 +1,7 @@
 //! How Miso reaches a Provider Profile: over an HTTP API from the Provider Table, or by driving a
 //! local agent process.
 
-use super::{CLAUDE_AGENT_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
+use super::{AcpProfile, CLAUDE_AGENT_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
 
 /// The models.dev provider `claude-agent` takes its models, context windows and prices from.
 const CLAUDE_AGENT_MODELS_DEV: &str = "anthropic";
@@ -15,32 +15,37 @@ const CLAUDE_AGENT_DEFAULT_MODEL: &str = "claude-opus-5-5";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderKind {
     Http(ProviderId),
+    Acp(AcpProfile),
     ClaudeAgent,
 }
 
 impl ProviderKind {
-    /// The Provider Kind of a Provider Profile name: `claude-agent` is the agent process, a name
-    /// in the Provider Table is an HTTP API, and any other name is no profile.
+    /// Resolve a profile against the user's trusted definitions.
     pub fn resolve(provider: &ProviderId, table: &ProviderTable) -> Option<Self> {
         if provider.as_str() == CLAUDE_AGENT_PROVIDER {
             Some(Self::ClaudeAgent)
+        } else if let Some(profile) = table.acp(provider) {
+            Some(Self::Acp(profile.clone()))
         } else {
             table.get(provider).map(|_| Self::Http(provider.clone()))
         }
     }
 
-    /// Every Provider Profile: the table's HTTP profiles in name order, then `claude-agent`.
+    /// Every Provider Profile in name order, followed by `claude-agent`.
     pub fn all(table: &ProviderTable) -> Vec<Self> {
-        table
-            .iter()
-            .map(|(id, _)| Self::Http(id.clone()))
-            .chain([Self::ClaudeAgent])
-            .collect()
+        let mut profiles: Vec<_> = table
+            .ids()
+            .filter_map(|id| Self::resolve(id, table))
+            .collect();
+        profiles.sort_by_key(Self::id);
+        profiles.push(Self::ClaudeAgent);
+        profiles
     }
 
     pub fn id(&self) -> ProviderId {
         match self {
             Self::Http(id) => id.clone(),
+            Self::Acp(profile) => profile.id.clone(),
             Self::ClaudeAgent => claude_agent_id(),
         }
     }
@@ -54,6 +59,7 @@ impl ProviderKind {
                 .map(|definition| definition.models_dev().to_vec())
                 .unwrap_or_default(),
             Self::ClaudeAgent => vec![CLAUDE_AGENT_MODELS_DEV.to_owned()],
+            Self::Acp(_) => Vec::new(),
         }
     }
 
@@ -65,6 +71,7 @@ impl ProviderKind {
                 .map(|definition| definition.model_names(names))
                 .unwrap_or_default(),
             Self::ClaudeAgent => names.models(CLAUDE_AGENT_MODELS_DEV).to_vec(),
+            Self::Acp(_) => vec!["default".to_owned()],
         }
     }
 
@@ -73,6 +80,7 @@ impl ProviderKind {
     pub(super) fn default_model(&self) -> Option<ModelId> {
         match self {
             Self::Http(_) => None,
+            Self::Acp(profile) => Some(ModelId::from_legacy(profile.id.clone(), "default")),
             Self::ClaudeAgent => Some(ModelId::from_legacy(
                 claude_agent_id(),
                 CLAUDE_AGENT_DEFAULT_MODEL,

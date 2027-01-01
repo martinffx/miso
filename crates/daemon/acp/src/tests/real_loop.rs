@@ -35,7 +35,7 @@ fn last_said(root: &Session) -> String {
         .iter()
         .filter_map(|item| match &**item {
             Item::Response(response) => Some(response.text().into_owned()),
-            Item::Reasoning(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Reasoning(_) | Item::Tool(_) => None,
         })
         .collect()
 }

@@ -178,3 +178,11 @@ Decisions made while the plan was carried out without the user. They override `p
 - **A message refused although the Mode is the same:** another client logged another Mode meanwhile, and the Session is about to open in the configured Mode, which is the one shown. The draft stays and sending it again works.
 - **A wake that restores a Model of another provider** (R4T-2): the daemon may refuse the message because the switch is still in progress. The draft stays and sending it again works. This happens only in a Session with no turns, and waiting for the switch would need a second waiting state in the terminal.
 - **Source:** `feat/autoupdate-clients`, review round 4
+
+## Merge of main with ACP Sessions (ADR-0027)
+
+- **A Model is never restored across runtimes.** Picking a Model of another runtime opens another
+  Session, and a Session with no turns has no log, so a restore could silently move the Client away
+  from the Session it shows. Such a Session reopens on the configured Model; a held prompt then
+  counts as written under another Model and stays a draft.
+- **`OpenStart::Empty` starts the default agent as `New` does.** Nothing is stored to reopen.

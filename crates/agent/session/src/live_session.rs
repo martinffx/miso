@@ -10,7 +10,7 @@ use miso_core::types::RunOutcome;
 use miso_core::types::event::{
     ApplyError, DraftDelta, LiveDelta, SessionDraft, SessionEvent, SessionField,
 };
-use miso_core::types::{Session, SessionKind, TurnId};
+use miso_core::types::{Session, SessionKind, SessionRuntime, TurnId};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -167,6 +167,8 @@ impl From<LogError> for LiveSessionError {
 /// it was last saved with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupTarget {
+    /// Only a new Session takes its runtime from the selected profile.
+    pub runtime: Option<SessionRuntime>,
     /// `None` for a new Session or a record saved before Model IDs were stored.
     pub model: Option<ModelId>,
     pub session: StartupSession,
@@ -198,6 +200,7 @@ impl LiveSession {
                 return Ok((
                     store.origin().clone(),
                     StartupTarget {
+                        runtime: None,
                         model: None,
                         session: StartupSession::New,
                     },
@@ -214,6 +217,7 @@ impl LiveSession {
                     return Ok((
                         store.origin().clone(),
                         StartupTarget {
+                            runtime: None,
                             model: None,
                             session: StartupSession::Empty(session_id),
                         },
@@ -230,6 +234,7 @@ impl LiveSession {
         Ok((
             record.origin.clone(),
             StartupTarget {
+                runtime: Some(record.session.runtime().clone()),
                 model: stored_model(&record.session).cloned(),
                 session: StartupSession::Stored {
                     id: record.id(),

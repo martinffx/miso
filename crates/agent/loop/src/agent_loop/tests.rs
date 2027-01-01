@@ -96,6 +96,7 @@ pub(super) async fn rejection_of(
     }
 }
 
+mod acp_children;
 mod approval_decisions;
 mod auto_approval;
 mod auto_approval_actions;

@@ -81,6 +81,16 @@ impl ChildSnapshot {
 /// have separate fields so older Clients can read this list.
 fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
     let mut changes = Vec::new();
+    if !live.external_permissions().is_empty() {
+        changes.push(LiveChange::ExternalPermissions(Arc::clone(
+            live.external_permissions(),
+        )));
+    }
+    if let Some(capabilities) = live.runtime_capabilities() {
+        changes.push(LiveChange::RuntimeCapabilities(Some(Arc::clone(
+            capabilities,
+        ))));
+    }
     if !live.mode().is_empty() {
         changes.push(LiveChange::Mode(live.mode().to_owned()));
     }

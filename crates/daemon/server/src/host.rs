@@ -238,26 +238,50 @@ impl Host {
         &self.providers
     }
 
-    /// Starts a root in the Session `startup` resolved, publishing the shared config on its
-    /// first Session. Read roots expand `~` from that Session's Client Environment.
-    pub(crate) fn start_root(
-        &self,
-        startup: Startup,
-        settings: CallSettings,
-        provider: Arc<ActiveProvider>,
-    ) -> io::Result<Root> {
+    /// Take the writer lock before contacting a stored conversation.
+    pub(crate) fn open_root(&self, startup: Startup) -> io::Result<OpenedRoot> {
         let (session_store, target, context) = startup.into_parts();
         #[cfg(test)]
         let session_store = match &self.folder {
             Some(folder) => session_store.keeping(folder),
             None => session_store,
         };
-        miso_agent::start_root(RootSpec {
-            session_store,
+        let live = miso_session::LiveSession::start(session_store, target.session)
+            .map_err(miso_session::map_live_session_error)?;
+        Ok(OpenedRoot {
+            live,
             session: target.session,
             context,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_root(
+        &self,
+        startup: Startup,
+        settings: CallSettings,
+        provider: impl Into<miso_core::providers::SessionDriver<Arc<ActiveProvider>>>,
+    ) -> io::Result<Root> {
+        self.run_root(self.open_root(startup)?, settings, provider.into())
+    }
+
+    pub(crate) fn run_root(
+        &self,
+        opened: OpenedRoot,
+        settings: CallSettings,
+        driver: miso_core::providers::SessionDriver<Arc<ActiveProvider>>,
+    ) -> io::Result<Root> {
+        let OpenedRoot {
+            live,
+            session,
+            context,
+        } = opened;
+        miso_agent::start_root(RootSpec {
+            live_session: live,
+            session,
+            context,
             settings,
-            provider,
+            driver,
             providers: Arc::new(self.providers.clone()),
             config: &self.config_owner,
             config_mcp_rules: self.config_mcp_rules.clone(),
@@ -267,6 +291,12 @@ impl Host {
             auth_path: &self.auth_path,
         })
     }
+}
+
+pub(crate) struct OpenedRoot {
+    pub(crate) live: miso_session::LiveSession,
+    pub(crate) session: miso_session::StartupSession,
+    pub(crate) context: Arc<miso_core::project::ProjectContext>,
 }
 
 /// One started root, over the shared Provider pool's providers.

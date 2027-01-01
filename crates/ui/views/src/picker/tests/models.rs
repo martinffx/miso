@@ -328,3 +328,43 @@ fn a_configured_profile_lists_its_mapping_and_extra_models() {
         ["cf/zeta", "cf/alpha", "cf/extra/a", "cf/extra/b"]
     );
 }
+
+#[test]
+fn the_active_cli_adds_its_offered_models_to_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fixture, mut live) = picker_on("script/default", dir.path());
+    live.edit(|s| {
+        miso_core::types::apply_decider(s, |s| {
+            s.bind_acp(
+                s.settings().model.provider(),
+                String::from("external").try_into().unwrap(),
+            )
+        })
+        .unwrap();
+    });
+    let config: miso_core::config::Config =
+        toml::from_str("[providers.script]\ntype='acp'\ncommand='script'\n").unwrap();
+    let mut fixture = fixture.with_model_sources(config.providers, ModelNames::default());
+    live.live_change(miso_core::types::LiveChange::RuntimeCapabilities(Some(
+        std::sync::Arc::new(miso_core::types::RuntimeCapabilities {
+            models: vec!["one".into(), "two".into()],
+            current_model: Some("two".into()),
+            ..Default::default()
+        }),
+    )));
+    fixture.agent.borrow_mut().drain_inbound();
+    fixture.agent.borrow_mut().pin_root();
+    fixture.asks_for_models(Vec::new());
+    assert_eq!(
+        rows(&mut fixture),
+        ["script/default", "script/one", "script/two"]
+    );
+    assert!(fixture.drawn().contains("script/two"));
+    fixture.types("script/two");
+    fixture.presses(Key::Enter);
+    assert_eq!(
+        fixture.sent_commands(),
+        [Action::SetModel(id("script/two"))]
+    );
+    assert!(miso_ui_store::agent::pending_model(fixture.agent.borrow().state()).is_none());
+}

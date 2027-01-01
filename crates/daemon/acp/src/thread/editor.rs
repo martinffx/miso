@@ -36,7 +36,44 @@ impl Owner {
                 (session.id(), tool.id(), kind, request)
             })
             .collect();
+        let external: Vec<_> = self
+            .requests
+            .unasked_external(&waiting)
+            .into_iter()
+            .map(|(session, permission)| {
+                let on = self.children.asked_on(&self.id, root, session);
+                (
+                    session.id(),
+                    permission.id,
+                    convert::external_request(&on, session, permission),
+                )
+            })
+            .collect();
         let questions = self.requests.unasked_questions(&waiting);
+        // The CLI owns even a persistent choice. Its opaque id goes back
+        // through the original Session and never becomes a Miso rule.
+        for (session, request_id, request) in external {
+            use agent_client_protocol::v1::schema::RequestPermissionOutcome;
+            self.ask(
+                session,
+                request_id,
+                Kind::External,
+                request,
+                &feed,
+                move |response| {
+                    let option_id = match response.outcome {
+                        RequestPermissionOutcome::Selected(selected) => {
+                            Some(selected.option_id.to_string())
+                        }
+                        _ => return None,
+                    };
+                    Some(Action::ExternalPermission {
+                        request_id,
+                        option_id,
+                    })
+                },
+            );
+        }
         for (session, item, kind, request) in approvals {
             let Kind::Approval(approval) = &kind else {
                 continue;
