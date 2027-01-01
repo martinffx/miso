@@ -64,10 +64,11 @@ mod tests {
         send(&root, root.session_id(), delegate).await;
         let children = root.feed().children();
         eventually("the child runs", || !children.all().is_empty()).await;
-        assert!(
-            !f.registry.is_running_command(),
-            "answers that stream are not commands"
-        );
+        // The call that started the child ends just after the child is listed.
+        eventually("only answers stream, which are not commands", || {
+            !f.registry.is_running_command()
+        })
+        .await;
 
         let child = children.all()[0].session().id();
         let shell = Action::SubmitShell {
