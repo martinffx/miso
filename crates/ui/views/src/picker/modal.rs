@@ -93,7 +93,13 @@ impl Picker {
                     .as_ref()
                     .map(RecentModels::list)
                     .unwrap_or_default();
+                let capabilities = self
+                    .agent
+                    .borrow()
+                    .select(|s| s.live().runtime_capabilities().cloned())
+                    .flatten();
                 let items = model_picker_items(
+                    capabilities.as_deref(),
                     &statuses,
                     &provider_table,
                     &model_names,

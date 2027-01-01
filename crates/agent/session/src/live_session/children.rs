@@ -8,7 +8,7 @@ use crate::session_store::{SessionStore, SessionStoreError};
 use miso_core::protocol::Reply;
 use miso_core::types::event::{SessionDraft, SessionEvent};
 use miso_core::types::{
-    Continuation, DelegatedMessageStatus, RunOutcome, Session, SessionKind, Turn,
+    Continuation, DelegatedMessageStatus, RunOutcome, Session, SessionKind, SessionRuntime, Turn,
 };
 use std::collections::HashMap;
 use tokio::sync::watch;
@@ -145,6 +145,7 @@ pub(super) fn recover_children_in(
     // An open turn takes the result itself. Without a logged Mode there is none to answer in.
     let root = draft.session();
     if answer
+        && matches!(root.runtime(), SessionRuntime::Native)
         && !root.continuation().holds()
         && !root.has_active_assistant_turn()
         && root.logged_mode().is_some()

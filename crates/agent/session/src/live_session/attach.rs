@@ -186,6 +186,8 @@ impl FeedHandle {
         };
         let session_id = session.id();
         let context_breakdown = session.live().context_breakdown().cloned();
+        let runtime_capabilities = session.live().runtime_capabilities().cloned();
+        let external_permissions = session.live().external_permissions().clone();
         let start = match since {
             Some(since) if since <= current => {
                 Start::Events(self.lines_after(since, current, path).await?)
@@ -205,6 +207,8 @@ impl FeedHandle {
             updates,
             provider_pause,
             context_breakdown,
+            runtime_capabilities,
+            external_permissions,
             seen,
         })
     }
@@ -263,6 +267,9 @@ pub struct Attachment {
     pub provider_pause: Option<ProviderPause>,
     /// The Context Breakdown at the subscription point, before any queued updates.
     pub context_breakdown: Option<Arc<ContextBreakdown>>,
+    /// A follower joining a running Subagent needs the CLI's choices at the same sequence.
+    pub runtime_capabilities: Option<Arc<miso_core::types::RuntimeCapabilities>>,
+    pub external_permissions: Arc<Vec<miso_core::types::ExternalPermission>>,
     /// The last seq the start covered: lines at or below it are the overlap.
     seen: Seq,
 }
@@ -434,6 +441,8 @@ mod tests {
             updates,
             provider_pause: None,
             context_breakdown: None,
+            runtime_capabilities: None,
+            external_permissions: Arc::default(),
             seen: 2,
         };
 

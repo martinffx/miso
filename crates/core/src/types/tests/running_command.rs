@@ -121,3 +121,20 @@ fn an_idle_session_runs_no_command() {
         assert!(!session.is_running_command(), "{status:?}");
     }
 }
+
+#[test]
+fn an_acp_agents_turn_is_a_running_command_until_it_ends() {
+    let mut session = Session::default();
+    apply_decider(&mut session, |s| {
+        s.bind_acp(
+            crate::config::ProviderId::new("cursor").unwrap(),
+            "external".to_owned().try_into().unwrap(),
+        )
+    })
+    .unwrap();
+    assert!(!session.is_running_command());
+
+    apply_start_assistant_turn(&mut session).unwrap();
+
+    assert!(session.is_running_command());
+}

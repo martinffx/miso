@@ -8,6 +8,7 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+mod acp;
 mod edit;
 pub mod mcp;
 pub mod mcp_json;
@@ -22,6 +23,7 @@ mod spinner_verbs;
 mod theme_name;
 mod trust;
 mod unknown_keys;
+pub use acp::AcpProfile;
 pub use edit::save;
 pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use mcp_json::{ProjectServerSummary, ProjectServersSummary, ServerTarget};
@@ -410,7 +412,7 @@ impl Config {
         // Rejects a malformed value; the parsed model is read through Saved Defaults.
         if let Some(raw) = raw.decision_model.as_deref() {
             let model: ModelId = raw.parse().map_err(|err: ModelIdError| err.to_string())?;
-            known_model_provider(&model, &providers)?;
+            known_decision_model(&model, &providers)?;
         }
         Ok(Self {
             theme: raw.theme,
@@ -457,12 +459,17 @@ fn known_provider(raw: &str, providers: &ProviderTable) -> Result<ProviderId, St
 pub(crate) fn known_model_provider(
     model: &ModelId,
     providers: &ProviderTable,
-) -> Result<(), String> {
+) -> Result<ProviderKind, String> {
     let provider = model.provider();
-    if ProviderKind::resolve(&provider, providers).is_none() {
-        return Err(unsupported_provider(provider.as_str(), providers));
+    ProviderKind::resolve(&provider, providers)
+        .ok_or_else(|| unsupported_provider(provider.as_str(), providers))
+}
+
+fn known_decision_model(model: &ModelId, providers: &ProviderTable) -> Result<(), String> {
+    match known_model_provider(model, providers)? {
+        ProviderKind::Acp(_) => Err("decision_model requires a native provider".into()),
+        ProviderKind::Http(_) | ProviderKind::ClaudeAgent => Ok(()),
     }
-    Ok(())
 }
 
 fn unsupported_provider(raw: &str, providers: &ProviderTable) -> String {

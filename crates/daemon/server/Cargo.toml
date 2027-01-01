@@ -14,6 +14,7 @@ libc = "0.2"
 miso-agent = { path = "../../agent/loop" }
 miso-client = { path = "../client" }
 miso-core = { path = "../../core" }
+miso-provider-acp = { path = "../../provider/acp" }
 miso-provider-claude = { path = "../../provider/claude" }
 miso-provider-http = { path = "../../provider/http" }
 miso-session = { path = "../../agent/session" }

@@ -80,6 +80,10 @@ _Avoid_: ACP (the external protocol `miso acp` speaks to an editor); Command whe
 A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into its Session Log.
 _Avoid_: Transcript, chat log when the resumable scope matters.
 
+**Session Runtime**:
+Who drives a Session's turns. Miso runs a Native Session and an external agent runs an ACP Session. A Session keeps its runtime across restarts.
+_Avoid_: Mode, Provider Call.
+
 **Agent loop**:
 The task that owns one Live Session: it receives Commands, drives Provider Calls and tools, and publishes that Session. The root and each Subagent have their own.
 _Avoid_: Loop task, run loop.
@@ -133,7 +137,7 @@ The per-root-Session toggle that sends calls awaiting approval to the Decision M
 _Avoid_: Auto mode, Mode, permission policy, sandbox.
 
 **Decision Model**:
-The configured Model selected to issue a Ruling (approve, deny, or escalate to the user) on a call awaiting approval while Auto Approval is on.
+The native Model selected to issue a Ruling (approve, deny, or escalate to the user) on a call awaiting approval while Auto Approval is on.
 _Avoid_: Decider (a side-effect-free Session function), reviewer agent.
 
 **Yolo Mode**:

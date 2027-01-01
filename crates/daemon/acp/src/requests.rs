@@ -16,6 +16,7 @@ use miso_core::types::{ItemId, Session, ToolItem};
 
 /// What was asked, as it was when the editor was asked.
 pub(super) enum Kind {
+    External,
     Approval(Box<ApprovalRequest>),
     Questions(Box<ValidatedQuestionRequest>),
 }
@@ -52,6 +53,9 @@ impl Requests {
         let questions = waiting.questions();
         self.open.retain(|id, asked| {
             let keep = match &asked.kind {
+                Kind::External => waiting
+                    .external_permissions()
+                    .any(|(_, request)| request.id == *id),
                 Kind::Approval(was) => approvals.get(id).is_some_and(|now| *now == &**was),
                 Kind::Questions(was) => holds(&questions, *id, was),
             };
@@ -60,6 +64,16 @@ impl Requests {
             }
             keep
         });
+    }
+
+    pub(super) fn unasked_external<'a>(
+        &self,
+        waiting: &Waiting<'a>,
+    ) -> Vec<(&'a Session, &'a miso_core::types::ExternalPermission)> {
+        waiting
+            .external_permissions()
+            .filter(|(_, r)| !self.open.contains_key(&r.id))
+            .collect()
     }
 
     /// The calls that wait on the user and that the editor has not been asked about, with the
@@ -125,6 +139,9 @@ impl Requests {
         }
         asked.phase = Phase::Answered;
         match &asked.kind {
+            Kind::External => waiting
+                .external_permissions()
+                .any(|(_, request)| request.id == item),
             Kind::Approval(approval) => waiting
                 .approvals()
                 .any(|(_, tool, now)| tool.id() == item && now == &**approval),

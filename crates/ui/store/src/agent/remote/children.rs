@@ -75,6 +75,8 @@ impl Remote {
                 context_breakdown,
             } => self.settle_child(*session_id, outcome, context_breakdown.as_ref()),
             LiveChange::Mode(_)
+            | LiveChange::ExternalPermissions(_)
+            | LiveChange::RuntimeCapabilities(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }

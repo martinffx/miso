@@ -224,7 +224,11 @@ impl AgentStore {
             ),
             None => (startup_provider, false),
         };
-        let same_provider = provider == Some(model_id.provider());
+        // A CLI can reject even a model on the current profile.
+        let same_provider = provider == Some(model_id.provider())
+            && self
+                .root()
+                .is_none_or(|s| matches!(s.runtime(), miso_core::types::SessionRuntime::Native));
         let action = if self.saves_default(SettingKey::Model) {
             Action::SetSetting(Setting::Model(model_id.clone()))
         } else {

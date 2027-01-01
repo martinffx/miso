@@ -320,6 +320,7 @@ fn run() -> std::io::Result<()> {
             })?,
         )),
         miso::cli::Command::Acp => Plan::Launch(Launch::Acp),
+        miso::cli::Command::DelegationRelay(socket) => return miso_tools::relay_delegation(socket),
         miso::cli::Command::Control(control) => Plan::Control(*control),
         miso::cli::Command::Sessions { all } => Plan::Sessions { all: *all },
         miso::cli::Command::AuthOpenAi => Plan::Auth(AuthCommand::OpenAi),

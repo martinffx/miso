@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
 
+mod acp;
 mod plan;
 mod self_update;
 mod shutdown;
@@ -239,6 +240,14 @@ fn server_messages() -> Vec<ServerMessage> {
         Update::Live {
             after_seq: 3,
             change: LiveChange::Mode("code".into()),
+        },
+        Update::Live {
+            after_seq: 3,
+            change: LiveChange::RuntimeCapabilities(Some(Default::default())),
+        },
+        Update::Live {
+            after_seq: 3,
+            change: LiveChange::RuntimeCapabilities(None),
         },
         Update::Closed,
         Update::Lagged,

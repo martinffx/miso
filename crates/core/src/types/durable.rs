@@ -18,6 +18,8 @@ use super::{
 #[derive(Deserialize)]
 pub struct RawSession {
     kind: SessionKind,
+    #[serde(default)]
+    runtime: Arc<super::SessionRuntime>,
     id: Uuid,
     #[serde(default)]
     active_plan: Option<super::ActivePlan>,
@@ -40,6 +42,7 @@ impl TryFrom<RawSession> for Session {
     fn try_from(raw: RawSession) -> Result<Self, Self::Error> {
         let RawSession {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -51,6 +54,7 @@ impl TryFrom<RawSession> for Session {
         } = raw;
         let session = Session {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -71,6 +75,7 @@ impl TryFrom<RawSession> for Session {
 /// is at most one) and its index in `turns`; only its Tool Items are durable.
 struct DurableParts<'a> {
     kind: &'a SessionKind,
+    runtime: &'a Arc<super::SessionRuntime>,
     id: Uuid,
     active_plan: &'a Option<super::ActivePlan>,
     todos: &'a imbl::Vector<crate::todo::TodoItem>,
@@ -119,6 +124,7 @@ impl Session {
         }
         Session {
             kind: parts.kind.clone(),
+            runtime: parts.runtime.clone(),
             id: parts.id,
             active_plan: parts.active_plan.clone(),
             todos: parts.todos.clone(),
@@ -137,6 +143,7 @@ impl Session {
     fn durable_parts(&self) -> DurableParts<'_> {
         let Session {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -155,6 +162,7 @@ impl Session {
         });
         DurableParts {
             kind,
+            runtime,
             id: *id,
             active_plan,
             todos,
@@ -203,6 +211,7 @@ impl Session {
     /// `validate_folded` (`SessionDraft::apply` and log replay) and `TryFrom<RawSession>`;
     /// `debug_assert_valid` is test-only.
     pub(super) fn validate(&self) -> Result<(), SessionValidationError> {
+        self.runtime.check_provider(&self.kind)?;
         crate::todo::validate_todos(self.todos.iter())
             .map_err(SessionValidationError::InvalidTodos)?;
         let mut pending_user_turns = 0;
