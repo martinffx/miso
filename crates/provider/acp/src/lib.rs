@@ -8,12 +8,12 @@ mod updates;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    InitializeRequest, NewSessionRequest, PromptRequest, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOptions, SetSessionConfigOptionRequest,
-    StopReason,
+    EnvVariable, InitializeRequest, McpServer, McpServerStdio, NewSessionRequest, PromptRequest,
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SetSessionConfigOptionRequest, StopReason,
 };
 use agent_client_protocol::{Agent, ErrorCode};
-use miso_core::acp::{Conversation, PromptEnd};
+use miso_core::acp::{Conversation, Delegation, PromptEnd, Relay};
 use miso_core::config::AcpProfile;
 use miso_core::project::ClientEnv;
 use miso_core::types::{AcpSessionId, RuntimeCapabilities};
@@ -28,6 +28,7 @@ pub struct AcpClient {
     command: String,
     selector: Option<String>,
     default_model: Option<String>,
+    delegation: Option<Delegation>,
 }
 
 impl AcpClient {
@@ -37,7 +38,7 @@ impl AcpClient {
         env: &ClientEnv,
         model: &str,
     ) -> Result<Self, String> {
-        Self::connect(profile, cwd, env, model, None).await
+        Self::connect(profile, cwd, env, model, None, None).await
     }
 
     /// Only the agent that owns the recorded conversation may continue it.
@@ -48,9 +49,26 @@ impl AcpClient {
         model: &str,
         session_id: &AcpSessionId,
     ) -> Result<Self, String> {
-        Self::connect(profile, cwd, env, model, Some(session_id))
+        Self::connect(profile, cwd, env, model, Some(session_id), None)
             .await
             .map_err(|why| format!("Could not reopen the recorded ACP conversation. {why}"))
+    }
+
+    /// Only Main receives a private MCP relay. A Subagent uses start or reopen.
+    pub async fn main(
+        profile: &AcpProfile,
+        cwd: &Path,
+        env: &ClientEnv,
+        model: &str,
+        recorded: Option<&AcpSessionId>,
+        offer: Option<(Relay, Delegation)>,
+    ) -> Result<Self, String> {
+        Self::connect(profile, cwd, env, model, recorded, offer)
+            .await
+            .map_err(|why| match recorded {
+                Some(_) => format!("Could not reopen the recorded ACP conversation. {why}"),
+                None => why,
+            })
     }
 
     async fn connect(
@@ -59,9 +77,24 @@ impl AcpClient {
         env: &ClientEnv,
         model: &str,
         recorded: Option<&AcpSessionId>,
+        offer: Option<(Relay, Delegation)>,
     ) -> Result<Self, String> {
-        let process = Process::start(profile, cwd, env).await?;
-        let startup = negotiate(&process.connection, cwd, model, recorded);
+        let (servers, lease, delegation) = match offer {
+            Some((relay, feed)) => {
+                let path = relay.socket.to_str().ok_or("invalid relay socket path")?;
+                let server = McpServerStdio::new("miso", relay.executable)
+                    .args(vec![Relay::COMMAND.to_owned(), path.to_owned()])
+                    .env(vec![EnvVariable::new(Relay::KEY, relay.secret)]);
+                (
+                    vec![McpServer::Stdio(server)],
+                    Some(relay.lease),
+                    Some(feed),
+                )
+            }
+            None => (Vec::new(), None, None),
+        };
+        let process = Process::start(profile, cwd, env, lease).await?;
+        let startup = negotiate(&process.connection, cwd, model, recorded, servers);
         let result = tokio::time::timeout(Duration::from_secs(30), startup)
             .await
             .unwrap_or(Err("ACP startup timed out"));
@@ -71,6 +104,7 @@ impl AcpClient {
                 default_model,
                 process,
                 conversation,
+                delegation,
                 command: profile.command().to_owned(),
             }),
             Err(error) => {
@@ -90,6 +124,10 @@ impl AcpClient {
 }
 
 impl miso_core::acp::AcpClient for AcpClient {
+    fn take_delegation(&mut self) -> Option<Delegation> {
+        self.delegation.take()
+    }
+
     fn conversation(&self) -> &Conversation {
         self.conversation()
     }
@@ -204,6 +242,7 @@ async fn negotiate(
     cwd: &Path,
     model: &str,
     recorded: Option<&AcpSessionId>,
+    servers: Vec<McpServer>,
 ) -> Result<(Conversation, Option<String>, Option<String>), &'static str> {
     let init = cx
         .send_request(InitializeRequest::new(ProtocolVersion::V1))
@@ -225,11 +264,11 @@ async fn negotiate(
     let (session_id, options) = match recorded {
         Some(id) => (
             id.clone(),
-            reopen::restore(cx, cwd, id, &capabilities).await?,
+            reopen::restore(cx, cwd, id, &capabilities, servers).await?,
         ),
         None => {
             let new = cx
-                .send_request(NewSessionRequest::new(cwd))
+                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
                 .block_task()
                 .await
                 .map_err(failure)?;

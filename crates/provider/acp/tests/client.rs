@@ -6,6 +6,98 @@ use std::fs;
 use support::Agent;
 
 #[tokio::test]
+async fn the_agents_exit_revokes_the_relay_even_when_the_client_is_still_open() {
+    use miso_core::acp::{AcpClient as _, Delegation, Relay};
+    use tokio::sync::{mpsc, oneshot, watch};
+    let agent = Agent::new();
+    let (lease, revoked) = oneshot::channel();
+    let env = ClientEnv::from_vars([("PATH", "/usr/bin:/bin"), ("SCENARIO", "die")]);
+    let (_, available) = watch::channel(false);
+    let (_, calls) = mpsc::channel(1);
+    let relay = Relay {
+        executable: "/test/miso".into(),
+        socket: "/tmp/example.socket".into(),
+        secret: "scripted-authorization".into(),
+        lease,
+    };
+    let client = AcpClient::main(
+        &agent.profile("sh"),
+        agent.cwd(),
+        &env,
+        "default",
+        None,
+        Some((relay, Delegation { available, calls })),
+    )
+    .await
+    .unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    assert!(client.prompt("task".into(), tx).await.is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), revoked)
+            .await
+            .expect("lease still held after CLI exit")
+            .is_err()
+    );
+    client.close().await;
+}
+
+#[tokio::test]
+async fn only_main_offers_the_relay_and_an_ignored_offer_is_unavailable() {
+    use miso_core::acp::{Delegation, Relay};
+    use tokio::sync::{mpsc, oneshot, watch};
+    for recorded in [
+        None,
+        Some(miso_core::types::AcpSessionId::try_from("opaque".to_owned()).unwrap()),
+    ] {
+        let agent = Agent::new();
+        let (lease, revoked) = oneshot::channel();
+        let env = ClientEnv::from_vars([("PATH", "/usr/bin:/bin"), (Relay::KEY, "untrusted")]);
+        let (available, status) = watch::channel(false);
+        let (_, calls) = mpsc::channel(1);
+        let relay = Relay {
+            executable: "/test/miso".into(),
+            socket: "/tmp/example.socket".into(),
+            secret: "scripted-authorization".into(),
+            lease,
+        };
+        let mut client = AcpClient::main(
+            &agent.profile("sh"),
+            agent.cwd(),
+            &env,
+            "default",
+            recorded.as_ref(),
+            Some((
+                relay,
+                Delegation {
+                    available: status,
+                    calls,
+                },
+            )),
+        )
+        .await
+        .unwrap();
+        let feed = miso_core::acp::AcpClient::take_delegation(&mut client).unwrap();
+        assert!(!*feed.available.borrow());
+        assert!(!client.conversation().capabilities.delegation);
+        assert!(!available.is_closed());
+        let requests = agent.requests();
+        let servers = requests[1]["params"]["mcpServers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["command"], "/test/miso");
+        assert_eq!(
+            servers[0]["args"],
+            serde_json::json!([Relay::COMMAND, "/tmp/example.socket"])
+        );
+        assert_eq!(
+            servers[0]["env"],
+            serde_json::json!([{"name":Relay::KEY,"value":"scripted-authorization"}])
+        );
+        client.close().await;
+        assert!(revoked.await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn recovery_prefers_resume_and_never_opens_a_replacement() {
     let id = miso_core::types::AcpSessionId::try_from("opaque 42".to_owned()).unwrap();
     for scenario in ["ok", "expired", "unsupported"] {

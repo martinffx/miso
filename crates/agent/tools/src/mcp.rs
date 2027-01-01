@@ -6,6 +6,7 @@
 //! values and environment values. For the same reason `rmcp`'s own log events are never written
 //! (`without_library_logs`).
 
+pub(crate) mod delegation;
 mod http;
 mod process_group;
 mod stdio;

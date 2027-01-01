@@ -70,6 +70,7 @@ impl Agent {
 }
 
 const SCRIPT: &str = r#"
+if [ "${MISO_DELEGATION_KEY+x}" = x ]; then exit 6; fi
 echo $$ >> pid
 printf '%s' "$1" > argv
 echo 'private stderr' >&2

@@ -1,6 +1,7 @@
 //! Choose the Session runtime before looking up native credentials.
 use super::{ActiveProvider, ProviderPool};
 use miso_core::config::{ModelId, ProviderKind, RuntimeKind};
+use miso_core::project::ProjectContext;
 use miso_core::providers::SessionDriver;
 use miso_core::types::SessionRuntime;
 use miso_provider_acp::AcpClient;
@@ -25,12 +26,13 @@ impl ProviderPool {
                     .unwrap_or_else(|| ModelId::from_legacy(provider.clone(), "default"));
                 let context = startup.context();
                 let client = match table.acp(provider) {
-                    Some(profile) => AcpClient::reopen(
+                    Some(profile) => AcpClient::main(
                         profile,
                         context.origin.workspace_root(),
                         &context.env,
                         model.model(),
-                        session_id,
+                        Some(session_id),
+                        delegation(context),
                     )
                     .await
                     .map(|client| Box::new(client) as Box<dyn miso_core::acp::AcpClient>),
@@ -58,11 +60,13 @@ impl ProviderPool {
             match ProviderKind::resolve(&model.provider(), &table).map(ProviderKind::runtime) {
                 Some(RuntimeKind::Acp(profile)) => {
                     let context = startup.context();
-                    let client = AcpClient::start(
+                    let client = AcpClient::main(
                         &profile,
                         context.origin.workspace_root(),
                         &context.env,
                         model.model(),
+                        None,
+                        delegation(context),
                     )
                     .await?;
                     SessionDriver::Acp(Ok(Box::new(client)))
@@ -75,4 +79,11 @@ impl ProviderPool {
             };
         Ok((model, driver))
     }
+}
+
+// Only root startup enters this factory. Child launch has a separate provider operation.
+fn delegation(
+    context: &ProjectContext,
+) -> Option<(miso_core::acp::Relay, miso_core::acp::Delegation)> {
+    miso_tools::listen_for_delegation(miso_agent::delegation_definition(&context.agents)).ok()
 }

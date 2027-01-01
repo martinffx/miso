@@ -1,7 +1,7 @@
 //! An external agent owns its tools and context. Each accepted prompt is a whole turn.
 use super::{Command, RootClose, Routed, assistant_turns, route_command};
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
-use miso_core::acp::{AcpClient, PromptEnd, Update};
+use miso_core::acp::{AcpClient, Delegation, PromptEnd, Update};
 use miso_core::protocol::{Action, AgentError, Builtin, Outcome, Rejection};
 use miso_core::skills::SkillCatalog;
 use miso_core::types::{
@@ -64,11 +64,16 @@ async fn drive<P>(
     saves: &mut SaveQueue,
     providers: &SharedProviders<P>,
 ) -> Result<(), AgentError> {
+    let mut delegation = client.as_mut().ok().and_then(|main| main.take_delegation());
     loop {
         if close.as_mut().is_some_and(|c| c.ready(true, commands)) {
             return Ok(());
         }
         let command = tokio::select! {
+            available = delegation_changed(&mut delegation) => {
+                show_delegation(live, available);
+                continue;
+            }
             Some(config) = saves.next() => {
                 live.change(|draft| draft.emit(LiveChange::Config(config)));
                 continue;
@@ -124,9 +129,10 @@ async fn drive<P>(
                     }
                     live.change(|draft| {
                         draft.set_model(model);
-                        draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
-                            agent.conversation().capabilities.clone(),
-                        ))));
+                        let mut caps = agent.conversation().capabilities.clone();
+                        caps.delegation =
+                            delegation.as_ref().is_some_and(|d| *d.available.borrow());
+                        draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(caps))));
                     });
                 }
                 if let Some(request) = request {
@@ -158,7 +164,16 @@ async fn drive<P>(
             *client = Err("Cannot send an ACP prompt until the Session is saved".into());
             continue;
         }
-        let result = prompt(live, agent.as_ref(), text, skills, commands, close, None).await;
+        let result = prompt(
+            live,
+            agent.as_ref(),
+            text,
+            skills,
+            commands,
+            close,
+            &mut delegation,
+        )
+        .await;
         if !live.session().live().external_permissions().is_empty() {
             live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
         }
@@ -194,6 +209,27 @@ pub(super) enum End {
     Stopped { shutdown: bool, settled: bool },
 }
 
+// A CLI can ignore the offer or list the tool after the prompt has started.
+async fn delegation_changed(delegation: &mut Option<Delegation>) -> bool {
+    let Some(server) = delegation else {
+        return std::future::pending().await;
+    };
+    if server.available.changed().await.is_err() {
+        *delegation = None;
+        return false;
+    }
+    *server.available.borrow_and_update()
+}
+
+fn show_delegation(live: &mut LiveSession, available: bool) {
+    if let Some(mut caps) = live.session().live().runtime_capabilities().cloned()
+        && caps.delegation != available
+    {
+        Arc::make_mut(&mut caps).delegation = available;
+        live.change(|d| d.emit(LiveChange::RuntimeCapabilities(Some(caps))));
+    }
+}
+
 pub(super) async fn prompt(
     live: &mut LiveSession,
     agent: &dyn AcpClient,
@@ -201,7 +237,7 @@ pub(super) async fn prompt(
     skills: &SkillCatalog,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     close: &mut Option<RootClose>,
-    handoff: Option<&crate::subagents::ChildHandoff>,
+    delegation: &mut Option<Delegation>,
 ) -> Result<End, String> {
     let (tx, mut rx) = mpsc::channel(32);
     let response = agent.prompt(text, tx);
@@ -222,7 +258,7 @@ pub(super) async fn prompt(
                         None => Some(Routed::Shutdown),
                     };
                     match routed {
-                        Some(Routed::Message(message)) if handoff.is_some() => {
+                        Some(Routed::Message(message)) if live.session().delegation().is_some() => {
                             super::child_run::accept_message(live, &message, None)
                                 .map_err(|e| e.to_string())?;
                             continue;
@@ -246,6 +282,10 @@ pub(super) async fn prompt(
                     }
                 },
                 () = RootClose::seats_changed(close) => continue,
+                available = delegation_changed(delegation) => {
+                    show_delegation(live, available);
+                    continue;
+                }
                 Some(update) = rx.recv() => {
                     publish(live, update)?;
                     continue;

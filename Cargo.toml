@@ -54,6 +54,7 @@ miso-ui = { path = "crates/ui/app" }
 miso-ui-store = { path = "crates/ui/store" }
 
 [dev-dependencies]
+miso-agent = { path = "crates/agent/loop" }
 libc = "0.2"
 serde_json = { version = "1.0", features = ["raw_value"] }
 tempfile = "3.14"

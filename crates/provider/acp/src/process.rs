@@ -28,6 +28,7 @@ impl Process {
         profile: &AcpProfile,
         cwd: &Path,
         env: &ClientEnv,
+        lease: Option<oneshot::Sender<()>>,
     ) -> Result<Self, String> {
         let mut command = Command::new(profile.command());
         command
@@ -35,6 +36,7 @@ impl Process {
             .current_dir(cwd)
             .env_clear()
             .envs(env.iter())
+            .env_remove(miso_core::acp::Relay::KEY)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -60,6 +62,7 @@ impl Process {
         let requests = updates.clone();
         // Dropping the owner, including a cancelled startup, also releases this task.
         let task = tokio::spawn(async move {
+            // The Main process owns the relay lease, including during negotiation.
             let connection = Client
                 .v1()
                 .on_receive_request(
@@ -88,8 +91,9 @@ impl Process {
                 });
             tokio::pin!(connection);
             tokio::select! {
-                _ = &mut connection => {},
+                _ = &mut connection => drop(lease),
                 _ = child.wait() => {
+                    drop(lease);
                     // A helper can inherit stdout. Stop the process group and let the
                     // SDK dispatch any final reply already written by the agent.
                     let _ = child.start_kill();

@@ -34,7 +34,7 @@ pub(crate) async fn external_child(
     prompt: Option<String>,
     handoff: ChildHandoff,
 ) -> Result<Session, AgentError> {
-    let result = run_external(&mut live, &*client, prompt, &mut commands, &handoff).await;
+    let result = run_external(&mut live, &*client, prompt, &mut commands).await;
     live.finish_request();
     handoff
         .servicing
@@ -64,7 +64,6 @@ async fn run_external(
     client: &dyn miso_core::acp::AcpClient,
     mut input: Option<String>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
-    handoff: &ChildHandoff,
 ) -> Result<(), AgentError> {
     let skills = Default::default();
     loop {
@@ -92,17 +91,9 @@ async fn run_external(
         live.last_saved()
             .await
             .map_err(|error| AgentError::Other(error.to_string()))?;
-        let end = super::acp::prompt(
-            live,
-            client,
-            text,
-            &skills,
-            commands,
-            &mut None,
-            Some(handoff),
-        )
-        .await
-        .map_err(AgentError::Other)?;
+        let end = super::acp::prompt(live, client, text, &skills, commands, &mut None, &mut None)
+            .await
+            .map_err(AgentError::Other)?;
         if !matches!(end, super::acp::End::Finished) {
             return Ok(());
         }

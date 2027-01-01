@@ -54,6 +54,7 @@ pub enum Command {
     },
     /// Serve ACP on stdio for an editor.
     Acp,
+    DelegationRelay(std::path::PathBuf),
 }
 
 #[derive(Debug, Parser)]
@@ -152,6 +153,8 @@ enum Commands {
     },
     /// Serve ACP on stdio for an editor.
     Acp,
+    #[command(hide = true, name = miso_core::acp::Relay::COMMAND)]
+    DelegationRelay { socket: std::path::PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -227,6 +230,7 @@ where
         Some(Commands::Status) => Command::Control(Control::Status),
         Some(Commands::Sessions { all }) => Command::Sessions { all },
         Some(Commands::Acp) => Command::Acp,
+        Some(Commands::DelegationRelay { socket }) => Command::DelegationRelay(socket),
     })
 }
 

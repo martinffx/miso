@@ -18,7 +18,10 @@ async fn acp_fixture() -> Fixture {
         f.launch().join("agent.sh"),
         r#"
 while IFS= read -r line; do
-    echo "$line" >> requests
+    case "$line" in
+      *'"mcpServers":[{'*) printf '%s\n' "$line" | /usr/bin/sed -E 's/"value":"[a-f0-9]{32}"/"value":"redacted"/g' >> requests ;;
+      *) echo "$line" >> requests ;;
+    esac
     id=$(printf '%s\n' "$line" | /usr/bin/sed -E 's/.*"id":("?[[:alnum:]-]+"?).*/\1/')
     case "$line" in
       *'"initialize"'*)
@@ -158,6 +161,7 @@ async fn acp_without_restore_support_stays_readable_and_refuses_a_fresh_conversa
     assert_eq!(snapshot(&resumed).await.turns(), original.turns());
     let requests = std::fs::read_to_string(f.launch().join("requests")).unwrap();
     assert_eq!(requests.matches("session/new").count(), 1);
+    assert_eq!(requests.matches("redacted").count(), 1);
     assert_eq!(requests.matches("session/prompt").count(), 1);
     drop(resumed);
     f.settle().await;
@@ -203,6 +207,7 @@ async fn acp_loading_after_a_timeout_preserves_history_and_waits_for_explicit_in
     let wire = std::fs::read_to_string(f.launch().join("requests")).unwrap();
     assert_eq!(wire.matches("session/new").count(), 1);
     assert_eq!(wire.matches("session/load").count(), 1);
+    assert_eq!(wire.matches("redacted").count(), 2);
     assert_eq!(wire.matches("session/prompt").count(), 2);
     assert_eq!(wire.matches("refuse").count(), 1);
     assert!(wire.contains("continue here"));
@@ -432,6 +437,7 @@ async fn acp_clients_share_a_conversation_and_send_only_new_input() {
         .map(|v| v["params"].clone())
         .collect();
     assert_eq!(requests.matches("session/new").count(), 1);
+    assert!(!session.live().runtime_capabilities().unwrap().delegation);
     assert_eq!(prompts.len(), 2);
     for (prompt, text) in prompts.iter().zip(["first", "again"]) {
         assert_eq!(prompt["sessionId"], "external");
