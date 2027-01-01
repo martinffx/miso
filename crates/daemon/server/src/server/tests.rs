@@ -261,6 +261,7 @@ fn outcome(reply: &Reply) -> Option<&Outcome> {
 }
 
 mod catalogs;
+mod find;
 mod following;
 mod large_sessions;
 mod large_sessions_bench;

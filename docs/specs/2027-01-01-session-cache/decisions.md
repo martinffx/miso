@@ -99,3 +99,8 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** The marker holds the turn's header, not only its ID.
 - **Reason:** The prompt and ownership rules read its status.
+
+## T16: Find counts stored text, not drawn text
+
+- **Answer:** The Daemon's total counts matches in what the log stores, as `design.md` says. It can differ from the old on-screen count where the two texts differ: shell output, tool input drawn in both header and body, markdown syntax and the Assignment banner.
+- **Kept from the UI:** case folding and the counting of occurrences, now shared in `miso_core::find`.

@@ -20,6 +20,7 @@
 mod codec;
 mod encode;
 mod error;
+mod find;
 mod message;
 mod turns;
 
@@ -50,6 +51,7 @@ pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
 pub use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
+pub use find::FindParams;
 pub use message::MAX_TITLE_CHARS;
 pub use message::{
     AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, HelloParams,

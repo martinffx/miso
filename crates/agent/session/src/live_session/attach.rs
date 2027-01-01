@@ -144,6 +144,13 @@ impl FeedHandle {
         }
     }
 
+    /// Returns once every line handed to the log so far can be read from it. Blocks: from async
+    /// code call it on the blocking pool.
+    pub fn flush_blocking(&self) -> Result<(), LogError> {
+        let flusher = lock(&self.flusher).clone();
+        flusher.map_or(Ok(()), |flusher| flusher.flush())
+    }
+
     /// The Subagents of this feed's Live Session, shared by every clone.
     pub fn children(&self) -> ChildFeeds {
         self.children.clone()

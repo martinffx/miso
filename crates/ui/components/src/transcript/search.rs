@@ -7,6 +7,7 @@
 
 use super::position::{EntryKey, Position, TranscriptLayout};
 use super::text::TextLayout;
+use miso_core::find::{MAX_QUERY_BYTES, fold_char};
 use ratatui::layout::Rect;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,10 +17,6 @@ use unicode_segmentation::GraphemeCursor;
 /// The text one step reads, as in Codex: folding and matching it takes a small part of a frame,
 /// and a mebibyte is read in about a second of frames.
 const STEP_BYTES: usize = 16 * 1024;
-
-/// A longer query matches nothing: its reach, four times its folded form, must stay under a step,
-/// or streamed text would take all of it.
-const QUERY_BYTES: usize = 1024;
 
 /// The matches of a query. They are kept by entry key and as offsets, so another width needs a new
 /// search only where the view cuts a row off.
@@ -54,7 +51,7 @@ impl Search {
             };
         }
         // A match never crosses a hard break.
-        if self.folded.is_empty() || query.len() > QUERY_BYTES || query.contains('\n') {
+        if self.folded.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains('\n') {
             return false;
         }
         self.follow(layout, width);
@@ -412,15 +409,6 @@ fn source(layout: &TextLayout) -> &str {
 /// form, and takes at most four.
 fn overlap(query: &str) -> usize {
     query.len() * 4
-}
-
-/// Case folding, near enough, from what `std` has: going through upper case makes `ß` `ss` and
-/// gives both Greek sigmas one form.
-fn fold_char(character: char) -> impl Iterator<Item = char> {
-    character
-        .to_lowercase()
-        .flat_map(char::to_uppercase)
-        .flat_map(char::to_lowercase)
 }
 
 /// `range`, widened to whole graphemes.

@@ -4,10 +4,12 @@
 use super::MIN_SUPPORTED;
 use super::codec::Incoming;
 use super::error::{Fault, RpcError};
+use super::find::FindParams;
 use super::turns::{TurnsParams, TurnsReply};
 use miso_core::config::{ModelId, ProjectServersSummary};
 use miso_core::definitions::AgentCatalog;
 use miso_core::file_search::FileReference;
+use miso_core::find::Found;
 use miso_core::git_snapshot::GitSnapshot;
 use miso_core::project::SessionOrigin;
 use miso_core::prompt::ModeCatalogEntry;
@@ -137,6 +139,7 @@ pub enum ClientCall {
     Open(OpenParams),
     Attach(AttachParams),
     Turns(TurnsParams),
+    Find(FindParams),
     Request(RequestParams),
     Files(FilesParams),
     Git(GitParams),
@@ -146,9 +149,9 @@ pub enum ClientCall {
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 10] = [
-        "hello", "open", "attach", "turns", "request", "files", "git", "shutdown", "sessions",
-        "reload",
+    const METHODS: [&'static str; 11] = [
+        "hello", "open", "attach", "turns", "find", "request", "files", "git", "shutdown",
+        "sessions", "reload",
     ];
 }
 
@@ -466,6 +469,8 @@ pub enum ServerResult {
     Snapshot(Box<Snapshot>),
     /// The answer to `turns`.
     Turns(Box<TurnsReply>),
+    /// The answer to `find`.
+    Found(Found),
     Reply(Reply),
     /// The files of the open root's Workspace Root, unranked: the Client ranks them.
     Files(Vec<FileReference>),

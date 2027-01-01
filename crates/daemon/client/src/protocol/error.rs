@@ -27,6 +27,9 @@ pub enum ServerError {
     UnknownTurn { message: String },
     #[error("the Session is not live")]
     NotLive,
+    /// A later request took this one's place, as a new `find` does.
+    #[error("the request was cancelled")]
+    Cancelled,
 }
 
 /// An error response.

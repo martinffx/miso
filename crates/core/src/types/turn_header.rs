@@ -21,6 +21,12 @@ pub struct UserTurnHeader {
     pub(super) status: UserTurnStatus,
 }
 
+impl UserTurnHeader {
+    pub fn items(&self) -> &imbl::Vector<Arc<UserItem>> {
+        &self.items
+    }
+}
+
 /// An assistant turn's header: everything but its items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantTurnHeader {
@@ -47,7 +53,7 @@ pub enum TurnHeader {
 }
 
 impl TurnHeader {
-    pub(super) fn id(&self) -> TurnId {
+    pub fn id(&self) -> TurnId {
         match self {
             Self::User(h) => h.id,
             Self::Assistant(h) => h.id,
