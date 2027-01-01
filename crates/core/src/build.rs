@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use semver::Version;
 
+pub mod probe;
+
 /// A build of Miso and where its executable is. `exe` is recorded at startup with symlinks
 /// resolved, and stands in for every later `current_exe()`, which on Linux reads
 /// `miso (deleted)` once the file has been replaced.

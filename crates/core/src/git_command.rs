@@ -1,9 +1,10 @@
-//! Shared edge for running `git` under a deadline. Never call this from the UI thread.
+//! Shared edge for running `git`, and other commands, under a deadline. Never call this from the
+//! UI thread.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// The most output a command may print: a listing of about a million paths. More is refused, since
@@ -40,52 +41,71 @@ pub(crate) fn run_git_with_timeout(
 /// Runs `command` with no input, killing it if it outlives `timeout`: its status and stdout, or
 /// `None` when it could not be spawned, timed out or printed more than `MAX_STDOUT_BYTES`.
 pub fn output_with_timeout(mut command: Command, timeout: Duration) -> Option<Output> {
-    let mut child = command
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    wait_for_output(child, timeout, MAX_STDOUT_BYTES).ok()
+}
 
+/// Why a spawned child gave no output.
+pub(crate) enum WaitError {
+    TimedOut,
+    TooMuchOutput,
+    Io(io::Error),
+}
+
+/// Waits for `child`, whose stdout is piped, killing and reaping it if it outlives `timeout`: its
+/// status and at most `max_bytes` of stdout.
+pub(crate) fn wait_for_output(
+    mut child: Child,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Result<Output, WaitError> {
     // Drain stdout while waiting: git blocks once the pipe buffer fills, so reading
     // only after exit would turn large output into a timeout.
-    let stdout = child.stdout.take()?;
+    let stdout = child.stdout.take();
     let (bytes_tx, bytes_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
+        let Some(stdout) = stdout else { return };
         // One byte over tells too much output from output that just fits. Sending nothing makes the
         // caller see a failure, and dropping the pipe ends a command that is still writing.
-        let _ = stdout.take(MAX_STDOUT_BYTES + 1).read_to_end(&mut bytes);
-        if bytes.len() as u64 <= MAX_STDOUT_BYTES {
+        let _ = stdout.take(max_bytes + 1).read_to_end(&mut bytes);
+        if bytes.len() as u64 <= max_bytes {
             let _ = bytes_tx.send(bytes);
         }
     });
 
     let deadline = Instant::now() + timeout;
-    let status = loop {
+    let failure = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => {
-                // The reader is left to finish on its own: a grandchild may still
-                // hold the pipe open, and the caller must not wait for it.
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+            Ok(Some(status)) => {
+                // The child has exited, but a process it started may still hold the pipe open.
+                // The deadline bounds the whole call, so wait for the output only until then.
+                let left = deadline.saturating_duration_since(Instant::now());
+                return match bytes_rx.recv_timeout(left) {
+                    Ok(stdout) => Ok(Output {
+                        status,
+                        stdout,
+                        stderr: Vec::new(),
+                    }),
+                    Err(RecvTimeoutError::Timeout) => Err(WaitError::TimedOut),
+                    Err(RecvTimeoutError::Disconnected) => Err(WaitError::TooMuchOutput),
+                };
             }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => break WaitError::TimedOut,
+            Err(error) => break WaitError::Io(error),
         }
     };
-
-    // git has exited, but a process it started may still hold the pipe open. The
-    // deadline bounds the whole call, so wait for the output only until then.
-    let stdout = bytes_rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?;
-    Some(Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
-    })
+    // The reader is left to finish on its own: a grandchild may still hold the pipe open, and
+    // the caller must not wait for it.
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(failure)
 }
 
 #[cfg(test)]
