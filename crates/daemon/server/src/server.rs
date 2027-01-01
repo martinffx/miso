@@ -66,6 +66,7 @@ use miso_client::{
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
     ServerResult, SessionsParams, ShutdownParams, Update, Writer,
 };
+use miso_core::config::Setting;
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
 use miso_core::git_snapshot;
 use miso_core::git_snapshot::GitSnapshot;
@@ -571,6 +572,21 @@ impl<'a> Serving<'a> {
             self.answered.insert(id, reply.clone());
             return Some(reply_message(id, reply));
         }
+        // The Daemon's own setting: no Session has a say in it, whatever it runs on or is busy with.
+        if let Action::SetSetting(Setting::SelfUpdate(update)) = action {
+            let registry = self.registry.clone();
+            self.pending.push(Box::pin(async move {
+                let reply = match registry.save_self_update(update).await {
+                    Ok(()) => Reply::Accepted {
+                        seqs: RangeInclusive::new(1, 0),
+                        outcome: None,
+                    },
+                    Err(message) => Reply::Failed { message },
+                };
+                reply_message(id, reply)
+            }));
+            return None;
+        }
         if session_id == attached.session_id()
             && let Some(reply) = runtime_switch::select(attached, id, &action).await
         {
@@ -675,7 +691,7 @@ fn opens_runtime(call: &ClientCall, stage: &Stage) -> bool {
         ClientCall::Request(RequestParams { action, .. }) => {
             matches!(
                 action,
-                Action::SetModel(_) | Action::SetSetting(miso_core::config::Setting::Model(_))
+                Action::SetModel(_) | Action::SetSetting(Setting::Model(_))
             ) || matches!(stage, Stage::Open(attached) if is_clear(action, attached))
         }
         _ => false,

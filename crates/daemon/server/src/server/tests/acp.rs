@@ -739,3 +739,33 @@ async fn acp_main_uses_real_mcp_calls_for_session_scoped_delegation() {
     );
     f.settle().await;
 }
+
+/// The Update Prompt's "Always update automatically" in a Session on an ACP agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_update_setting_is_saved_from_an_acp_session_or_fails_with_the_reason() {
+    use miso_core::config::SelfUpdateSetting;
+    use std::os::unix::fs::PermissionsExt;
+    let f = delegating_main().await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let config = || f.registry.config_state_for_test();
+    let save = |setting| Action::SetSetting(Setting::SelfUpdate(setting));
+
+    let saved = client.request(id, save(SelfUpdateSetting::Auto)).await;
+
+    assert!(matches!(saved, Reply::Accepted { .. }), "{saved:?}");
+    assert_eq!(config().saved.update, SelfUpdateSetting::Auto);
+    let path = config().path.to_path_buf();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("update = \"auto\""), "{text}");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let refused = client.request(id, save(SelfUpdateSetting::Off)).await;
+
+    assert!(
+        matches!(&refused, Reply::Failed { message } if message.contains("read-only")),
+        "{refused:?}"
+    );
+    assert_eq!(config().saved.update, SelfUpdateSetting::Auto);
+    client.leave().await;
+    f.settle().await;
+}

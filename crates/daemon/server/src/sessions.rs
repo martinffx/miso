@@ -26,7 +26,7 @@ use miso_agent::Command;
 use miso_agent::RootClose;
 use miso_agent::RootReload;
 use miso_client::{Catalogs, OpenStart, SandboxStatus, SessionEntry};
-use miso_core::config::{ModelId, ProviderId, SelfUpdateSetting, TrustStanding, home_of};
+use miso_core::config::{ModelId, ProviderId, SelfUpdateSetting, Setting, TrustStanding, home_of};
 use miso_core::project::{
     ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths,
 };
@@ -177,6 +177,11 @@ impl SessionRegistry {
     /// The `update` setting of the configuration in force.
     pub(crate) fn self_update_setting(&self) -> SelfUpdateSetting {
         self.0.host.config_state().saved.update
+    }
+
+    /// Saves the `update` setting, whatever the open Sessions run on.
+    pub(crate) async fn save_self_update(&self, update: SelfUpdateSetting) -> Result<(), String> {
+        self.0.host.save_setting(Setting::SelfUpdate(update)).await
     }
 
     /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
