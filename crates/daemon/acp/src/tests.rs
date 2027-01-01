@@ -4,6 +4,7 @@
 
 mod approvals;
 mod content;
+mod daemon_stopped;
 mod exit;
 mod failure;
 mod fall_back;
@@ -25,3 +26,4 @@ mod subagents;
 mod trust;
 mod unfinished;
 mod unrestored;
+mod wake;

@@ -27,6 +27,10 @@ _Avoid_: Model, global state.
 **Agent Link**:
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 
+**Stopped Daemon**:
+The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, in the Mode that was showing, while every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again.
+_Avoid_: gone Agent, Agent Link.
+
 **Agent Store**:
 The UI's agent client: what the UI knows about the Agent. It holds the Replica of the Session the Daemon serves and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer. Behind the Daemon it offers the Composer only the restored text its own requests name (its Cancel, its rejected File References) or that was pending when it first attached.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agent handle.
@@ -36,7 +40,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **Relaunch**:
-The TUI replacing itself, in the same terminal, with the Miso binary installed at its path, when the Daemon it reconnects to is another build or refuses it as too old. It hands over the Session, the Composer Handover, the Mode, the Model of a Session with no turns, the verbosity and the theme.
+The TUI replacing itself, in the same terminal, with the Miso binary installed at its path, when the Daemon it reconnects to or wakes is another build or refuses it as too old. It waits while the Daemon is stopped. It hands over the Session, the Composer Handover, the Mode, the Model of a Session with no turns, the verbosity and the theme.
 _Avoid_: restart, which is the Daemon's.
 
 **Composer Handover**:
@@ -237,7 +241,7 @@ The answers and per-answer notes the user has entered in a Question Prompt befor
 _Avoid_: Tool Answer, User Item, durable history.
 
 **File Reference**:
-A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, and submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
+A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. Submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
 Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.
 _Avoid_: User Item, attachment, Provider file part.
 
@@ -304,9 +308,22 @@ _Avoid_: Modal.
 A transient surface, hosted by the Picker, that takes the Composer's place and owns the keys without editing the draft. Code and tests also call it a Modal picker. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint, except when the frame leaves it a single row and it has rows to choose from, which then shows the highlighted choice in place of the title; Esc closes it and the draft returns untouched.
 _Avoid_: Overlay.
 
+**Pick**:
+A row the user accepted in a Composer Picker. Highlighting or previewing a row is not, by itself, one.
+
+**Frecency**:
+How often and how recently something was picked, as one score.
+_Avoid_: recents, popularity. Recent Models is separate and stays ordered by recency alone.
+
 **Command Picker**:
-The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the matching rows ranked by name: an exact name, then names that start with it, then the rest; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft. A space after `/plan` or the name of a Skill dismisses it and keeps the text, so its arguments are ordinary Composer text.
+The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the rows whose name matches, an exact name first, then the query at the start of a word, inside a word, and with gaps; descriptions are searched only when no name matches; frecency orders each group, and Picks lead an empty query, though `/clear`, `/quit`, `/exit`, `/restart` and `/yolo` never gain it; an unmatched query is inserted as editable text.
+Tab extends the typed query to the start its best matches share, and otherwise previews a row in the draft, then each next one; Shift+Tab previews the previous one. A Skill that is the only match is accepted at once. Tab never runs a command or sends the draft.
+A space after `/plan` or the name of a Skill, typed or previewed, accepts it: the Command Picker closes, so its arguments are ordinary Composer text. After or over any other built-in, a space is part of the typed query. Backspace on an empty query dismisses the Command Picker and restores the draft.
 _Avoid_: Persistent menu, transcript view.
+
+**File Reference Picker**:
+The Composer Picker opened by `@` that lists Agents, then files, and inserts the chosen one as an Agent Reference or File Reference. Files are ordered by how they match the typed query, frecency orders each group, and Picks lead an empty query. Every move of the highlight previews the row in the draft; Shift+Tab previews the previous one. Tab accepts an only match, extends the typed query to the start its best matches share, and otherwise previews a row, then each next one; while files are still being scanned it only previews Agents. Over a preview, a space accepts the row, a typed character or Backspace edits the typed query, Esc puts that query back, and any other edit keeps the draft and closes the picker, which is a Pick of the row. While the draft shows the query, a space is part of it.
+_Avoid_: File browser, autocomplete.
 
 **Help Menu**:
 The Modal that presents shortcut and command help. `?` and `/help` open the same surface. Esc, Enter, `q` and `?` close it.
@@ -339,6 +356,10 @@ _Avoid_: Page.
 **Theme Picker**:
 The Modal that lets the user choose the live UI Theme. The choice is also saved as the Saved Default, unless an env var locks the theme or no config is loaded, which makes it session-only.
 _Avoid_: Persistent settings screen, Agent control.
+
+**Session Picker**:
+The screen that lets the user choose which Session `miso --resume` opens, run before Miso is a Client and outside the Screen: it takes the whole terminal and shows no Session Projection. It lists the root Sessions launched from the current Launch Directory, newest first, each by its title and how long ago it was last written, with the first one selected. Enter opens the selected Session, and Esc or Ctrl-C leaves without opening one. A title too long for the terminal is cut short while its recency stays whole.
+_Avoid_: Session menu, resume dialog, project picker.
 
 ## Operational Rules
 

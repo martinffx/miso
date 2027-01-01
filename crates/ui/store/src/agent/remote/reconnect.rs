@@ -1,16 +1,13 @@
-//! A dropped connection. The store connects again once and takes the Snapshot it answers; the
-//! requests that were waiting are failed, not sent again, and when it cannot connect the store is
-//! lost. A Daemon that refuses this build as too old leaves the store unable to send until the
-//! Runtime relaunches or gives up.
+//! What connecting to the Daemon again brings back, by a reconnect or a wake (`connection.rs`). The
+//! store takes the Snapshot; the requests that were waiting are failed, not sent again. A Daemon
+//! that refuses this build as too old is reported to the Runtime, which relaunches or gives up.
 //!
 //! A reloaded root opens in the configured Mode, so the store then asks for the Mode it was
 //! showing, and for the Model of a Session with no turns.
 
-use super::{LastPrompt, Link, Remote};
-use crate::turn::TurnSummary;
-use miso_client::{ClientCall, OpenParams, OpenStart, RequestParams, ShownSettings, Snapshot};
-use miso_core::protocol::Reply;
-use miso_core::types::event::Rejection;
+use super::{ConnectionState, LastPrompt, Remote};
+use miso_client::{ClientCall, RequestParams, ShownSettings, Snapshot};
+use miso_core::protocol::RequestId;
 use std::io;
 use uuid::Uuid;
 
@@ -27,7 +24,7 @@ pub enum Reconnected {
     Failed(io::Error),
 }
 
-/// What the last reconnect reached.
+/// What the last reconnect or wake reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reached {
     Daemon(semver::Version),
@@ -43,67 +40,30 @@ impl Remote {
         (!no_log).then_some(self.root)
     }
 
-    /// The connection dropped: connects again, once. Every call unanswered is failed, never sent
-    /// again, and the Snapshot replaces the copy. When that fails the store is lost.
-    pub(super) fn reconnect(&mut self) {
-        self.abandon_git();
-        self.abandon_files();
-        if self.reloading.take().is_some() {
-            self.notice = Some(TurnSummary::Error(
-                "the daemon restarted during /reload; run /reload again".into(),
-            ));
+    /// Follows the Session a reconnect or a wake opened, on a Daemon built as `daemon`: the
+    /// Snapshot replaces the copy, and what was `shown` is asked for where the reload lost it. The
+    /// requests `failed` were in flight.
+    pub(super) fn follow_reopened(
+        &mut self,
+        snapshot: Snapshot,
+        daemon: semver::Version,
+        shown: ShownSettings,
+        failed: Vec<RequestId>,
+    ) {
+        self.connection = ConnectionState::Connected;
+        // What failed before a Daemon was reached is past.
+        self.refusal = None;
+        self.fold_snapshot(snapshot);
+        // After the fold, which replaces the copy the error would be shown on. A Session the
+        // Daemon reports with yolo on took the request before the drop.
+        if self.session().yolo() {
+            self.yolo_asked = None;
         }
-        // A dropped sender would leave its submission awaiting for good: answer each as refused.
-        let mut failed = Vec::new();
-        for (id, sender) in self.replies.drain() {
-            failed.push(id);
-            sender.send(Reply::Rejected {
-                reason: Rejection::UnknownSession,
-            });
+        for id in failed {
+            self.yolo_refused(id);
         }
-        if let LastPrompt::Asked(asked) = self.last_prompt {
-            self.last_prompt = if failed.contains(&asked) {
-                LastPrompt::InDoubt
-            } else {
-                LastPrompt::Settled
-            };
-        }
-        let shown = std::mem::take(&mut self.shown).or_of(self.replica.session());
-        let start = self
-            .reopen_id()
-            .map_or(OpenStart::New, |id| OpenStart::Resume { id });
-        let open = OpenParams {
-            start,
-            ..self.open.clone()
-        };
-        match self.connection.reconnect(&open) {
-            Reconnected::Attached { snapshot, daemon } => {
-                self.fold_snapshot(*snapshot);
-                // After the fold, which replaces the copy the error would be shown on. A Session
-                // the Daemon reports with yolo on took the request before the drop.
-                if self.session().yolo() {
-                    self.yolo_asked = None;
-                }
-                for id in failed {
-                    self.yolo_refused(id);
-                }
-                if std::mem::take(&mut self.restarting) {
-                    self.notice = Some(TurnSummary::Notice(format!("Restarted on miso {daemon}")));
-                }
-                self.restore_settings(shown);
-                self.reached = Some(Reached::Daemon(daemon));
-            }
-            Reconnected::TooOld(why) => {
-                self.restarting = false;
-                self.shown = shown;
-                self.link = Link::Refused(why);
-                self.reached = Some(Reached::Refused);
-            }
-            Reconnected::Failed(error) => {
-                self.restarting = false;
-                self.lose(&format!("lost the daemon: {error}"));
-            }
-        }
+        self.restore_settings(shown);
+        self.reached = Some(Reached::Daemon(daemon));
     }
 
     pub(in crate::agent) fn restore_settings(&mut self, mut shown: ShownSettings) {
@@ -114,7 +74,7 @@ impl Remote {
             let call = ClientCall::Request(RequestParams { session_id, action });
             // Nobody waits for the reply: a write that fails is followed by a drop, which asks
             // again.
-            let _ = self.send_call(Uuid::new_v4(), call);
+            let _ = self.write(Uuid::new_v4(), call);
         }
         self.shown = shown;
     }
@@ -132,7 +92,7 @@ impl Remote {
     }
 
     pub(in crate::agent) fn give_up(&mut self) {
-        if let Link::Refused(why) = &self.link {
+        if let ConnectionState::Refused(why) = &self.connection {
             let lost = format!("lost the daemon: {why}");
             self.lose(&lost);
             self.published = self.visible();

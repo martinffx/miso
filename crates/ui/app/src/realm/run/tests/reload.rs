@@ -103,15 +103,22 @@ fn applying_a_reload_gives_the_pickers_the_new_provider_table_and_model_names() 
 }
 
 #[test]
-fn applying_a_reload_keeps_where_model_picks_are_remembered() {
+fn applying_a_reload_keeps_where_picks_are_remembered() {
+    use miso_core::frecency::Picks;
     use miso_core::recent_models::RecentModels;
+    use miso_ui_views::PickStores;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("recent-models.json");
+    let commands = dir.path().join("command-picks.json");
     let mut harness = UiHarness::build_with(
         FakeTerminal::default(),
         FakeClock::new().clock(),
         |mut opts| {
             opts.selection_metadata.recent_models = Some(RecentModels::at(path.clone()));
+            opts.selection_metadata.picks = Some(PickStores {
+                commands: Picks::at(commands.clone()),
+                files: Picks::at(dir.path().join("file-picks.json")),
+            });
             opts
         },
     );
@@ -130,4 +137,11 @@ fn applying_a_reload_keeps_where_model_picks_are_remembered() {
     let kept = &harness.model.selection_metadata.recent_models;
     kept.as_ref().unwrap().record(&"openai/a".parse().unwrap());
     assert_eq!(RecentModels::at(path).list().len(), 1);
+
+    harness.root(Session::default());
+    for ch in "/plan ".chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+    let scores = Picks::at(commands).scores(DateTime::UNIX_EPOCH);
+    assert!(scores.of("plan") > 0.0);
 }

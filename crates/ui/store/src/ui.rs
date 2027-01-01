@@ -134,7 +134,8 @@ pub struct UiState {
     /// before the first.
     pub phase: usize,
     /// The wall-clock time of the current frame, written with `phase`; the Unix epoch before the
-    /// first. The Activity Row measures elapsed time against it.
+    /// first. The Activity Row measures elapsed time against it, and Picks
+    /// are dated by it.
     pub now: DateTime<Utc>,
     /// What the Activity Row says for a working turn, from the startup config.
     pub spinner_verbs: SpinnerVerbs,

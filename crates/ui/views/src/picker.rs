@@ -6,11 +6,12 @@
 //! itself. The two below are Composer Pickers and leave the keys with the Composer.
 //!
 //! The Command Picker (`/`) and the File Reference picker (`@`) are Composer Pickers. The
-//! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N and
-//! Ctrl-P as UI Store requests. The Command Picker reads its query from the draft token at the
+//! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N,
+//! Ctrl-P, Tab and Shift+Tab as UI Store requests. The Command Picker reads its query from the draft token at the
 //! Composer Store's cursor, and shows what it is browsing by writing the token back, ahead of
 //! what the user had in the draft. The File Reference picker reads its query from what follows
-//! its `@`, and writes the chosen reference over it. The Agent Store has the Daemon scan the
+//! its `@`, shows what it is browsing there too, and writes the chosen reference over it. The
+//! Agent Store has the Daemon scan the
 //! root's Workspace Root; the Picker drains the answer in `on`, so it lands on the next event, a
 //! Tick at the latest, and ranks what the Daemon sends.
 
@@ -19,7 +20,9 @@ use crate::layout::Measure;
 use crate::slash::{PickerState, render_list, render_modal};
 use crate::theme;
 use crate::types::UiMsg;
-use composer_picker::{CommandPicker, FilePicker, Preview};
+use chrono::{DateTime, Utc};
+use composer_picker::{CommandPicker, Preview};
+use file_picker::{FilePicker, is_loading};
 use miso_core::definitions::AgentCatalog;
 use miso_core::skills::SkillCatalog;
 use miso_ui_store::agent::{awaiting, composer_free};
@@ -138,6 +141,11 @@ impl Picker {
         self.catalog = Some(catalog);
     }
 
+    /// The frame's wall-clock time, by which Picks are scored and dated.
+    fn now(&self) -> DateTime<Utc> {
+        self.ui.borrow().select(|ui| ui.now)
+    }
+
     /// The open picker, unless the UI Store no longer asks for it (a prompt took the screen, or
     /// something closed it): it is then closed to the layout and the draw at once, and the Picker
     /// takes the request in on its next event.
@@ -199,10 +207,11 @@ impl Picker {
             PickerKey::Previous => self.step(PickerState::select_previous),
             PickerKey::Select => self.select(),
             PickerKey::Close => self.close(),
+            PickerKey::Complete => self.complete(),
         }
     }
 
-    /// Moves the highlight and, in the Command Picker, shows the row in the draft.
+    /// Moves the highlight and, in a Composer Picker, shows the row in the draft.
     fn step(&mut self, move_selection: fn(&mut PickerState)) {
         match self.open.as_mut() {
             Some(Open::Commands(picker)) => {
@@ -211,9 +220,18 @@ impl Picker {
                 let token = picker.committed_token();
                 self.write(token);
             }
-            Some(Open::Files(picker)) => move_selection(&mut picker.state),
+            Some(Open::Files(_)) => self.step_file(move_selection),
             Some(Open::Modal(modal)) => modal.step(move_selection),
             None => {}
+        }
+    }
+
+    /// Tab, which only the Composer Pickers act on.
+    fn complete(&mut self) {
+        match self.open {
+            Some(Open::Commands(_)) => self.complete_command(),
+            Some(Open::Files(_)) => self.complete_file(),
+            Some(Open::Modal(_)) | None => {}
         }
     }
 
@@ -233,9 +251,12 @@ impl Picker {
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
         match open {
             Open::Commands(picker) => self.select_command(picker),
-            Open::Files(picker) => {
-                if let Some(item) = picker.state.selected_item().filter(|i| !i.value.is_empty()) {
-                    self.insert_reference(&item.value);
+            Open::Files(mut picker) => {
+                let item = picker.state.selected_item().filter(|row| !is_loading(row));
+                if let Some(item) = item.cloned()
+                    && picker.insert(&mut self.composer.borrow_mut(), &item.value)
+                {
+                    self.record_file_pick(&item);
                 }
             }
             Open::Modal(_) => {}
@@ -243,7 +264,7 @@ impl Picker {
     }
 
     /// Dismisses the picker. The Command Picker puts the user's draft back, cursor at the start;
-    /// the File Reference picker leaves what was typed.
+    /// the File Reference picker leaves what was typed, putting it back over a preview.
     fn close(&mut self) {
         let Some(open) = self.open.take() else {
             return;
@@ -251,7 +272,7 @@ impl Picker {
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
         match open {
             Open::Commands(picker) => self.put_back(&picker.rest),
-            Open::Files(_) => {}
+            Open::Files(mut picker) => picker.restore(&mut self.composer.borrow_mut()),
             Open::Modal(_) => {}
         }
     }
@@ -327,7 +348,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Picker {
     }
 }
 
+mod complete;
 mod composer_picker;
+mod file_picker;
 mod modal;
 #[cfg(test)]
 mod tests;

@@ -46,6 +46,15 @@ impl Owner {
         };
     }
 
+    /// The read of the providers in flight is lost with the Daemon that was asked: it is asked
+    /// again on the next connection, when the Session shows no error. A read that was answered,
+    /// or given up on, stays so.
+    pub(super) fn read_providers_again(&mut self) {
+        if matches!(self.providers, Read::Asked(_)) {
+            self.providers = Read::Wanted;
+        }
+    }
+
     /// `session/set_config_option`: sends `action`, and answers `responder` with the reply to it.
     /// The request it was sent as, if it was sent.
     pub(super) fn change(

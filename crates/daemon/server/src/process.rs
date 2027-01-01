@@ -1,13 +1,11 @@
-//! The Daemon process: the instance lock, the socket, the signals and the idle timer around the
-//! Server.
+//! The Daemon process: the instance lock, the socket and the signals around the Server.
 //!
 //! One Daemon runs per runtime directory, held by an exclusive lock for the process's life. Every
 //! stop is a crash (ADR-0015): a signal, or a Client's `shutdown`, ends the process with no
 //! drain, and a socket it leaves behind is replaced by the next Daemon, which holds the lock and
-//! so knows nobody serves it. The one orderly exit is idleness: no Client connected and no root live, for the grace period. A
-//! root is live while a Client holds it or work executes, because a root with neither closes
-//! itself (a call parked on an approval or a question is not executing), so the Daemon reads
-//! "nothing executing" as an empty `SessionRegistry::live_roots`.
+//! so knows nobody serves it. Nothing else ends a Daemon: with no Client and no root live it keeps
+//! serving, while a root is live only while a Client holds it or work executes, because a root
+//! with neither closes itself (a call parked on an approval or a question is not executing).
 
 use std::fs::{self, File};
 use std::io;
@@ -20,10 +18,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior};
 
 use super::host::{Host, HostInputs};
-use super::server::Server;
+use super::server::{Server, ShutdownKind, StopNotice};
 use super::sessions::{Serving, SessionRegistry, wake_cut_off};
 use crate::factory::ProviderPool;
 use miso_core::config::{Config, ConfigState, ModelNames};
@@ -35,9 +32,6 @@ use miso_core::model_catalog::ModelCatalog;
 use miso_core::project::{ClientEnv, UserPaths};
 use miso_core::prompt::PromptModeRegistry;
 
-/// How long the Daemon stays up with no Client and no executing work.
-pub(crate) const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
-
 /// How long `acquire_lock` waits for a held lock, and how often it tries meanwhile. A stopped
 /// Daemon holds the lock for up to `SAVE_GRACE` (see `cut_off`).
 const LOCK_PATIENCE: Duration = miso_session::SAVE_GRACE.saturating_add(Duration::from_secs(1));
@@ -48,11 +42,9 @@ pub(crate) const LOCK_FILE: &str = "daemon.lock";
 /// The socket's file name in the runtime directory; Clients connect to it.
 pub(crate) use miso_client::SOCKET_FILE;
 
-/// Why `run` returned. A stop by signal is a crash: the caller exits the process at once.
+/// Why `run` returned. Every stop is a crash: the caller exits the process at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
-    /// No Client and nothing executing for the grace period.
-    Idle,
     /// SIGINT, SIGTERM or SIGHUP, with its number. A Client's `shutdown` stops as SIGTERM does.
     Signal(i32),
 }
@@ -131,10 +123,10 @@ fn take_within(dir: &Path, patience: Duration) -> io::Result<InstanceLock> {
     }
 }
 
-/// How long the runtime gets to finish what it is writing after an idle exit or a failure.
+/// How long the runtime gets to finish what it is writing after a failure.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// Ends the Daemon's runtime after an idle exit or a failure; a stop by signal uses `cut_off`.
+/// Ends the Daemon's runtime after a failure; a stop by signal uses `cut_off`.
 /// Dropping a runtime waits without limit for its blocking tasks, and one that is stuck would
 /// leave an unreachable process behind.
 pub fn end_runtime(runtime: Runtime) {
@@ -168,7 +160,6 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
     run(
         lock,
         &runtime_dir(),
-        IDLE_GRACE,
         registry,
         version,
         ClientEnv::capture(),
@@ -212,13 +203,12 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
 }
 
 /// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a
-/// signal or `grace` of idleness. Meanwhile it takes up the work the last Daemon was cut off from,
-/// each login shell starting from `own_env`, and is not idle until it has. The
-/// `InstanceLock` is the proof that no other Daemon serves `dir`.
+/// signal or a Client's `shutdown`. Meanwhile it takes up the work the last Daemon was cut off
+/// from, each login shell starting from `own_env`. The `InstanceLock` is the proof that no other
+/// Daemon serves `dir`.
 pub(crate) async fn run(
     _lock: &InstanceLock,
     dir: &Path,
-    grace: Duration,
     registry: SessionRegistry,
     version: Version,
     own_env: ClientEnv,
@@ -232,20 +222,18 @@ pub(crate) async fn run(
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
-    // With the handlers in place, so that a signal stops what this starts.
-    let wake_pass = tokio::spawn(wake_cut_off(registry.clone(), own_env));
-    // Idleness only starts or ends at an accept, a hang-up or a root closing, and a root closes
-    // with no event the Daemon can wait on, so the Daemon looks at a few times per grace.
-    let mut poll =
-        tokio::time::interval((grace / 4).clamp(Duration::from_millis(10), Duration::from_secs(1)));
-    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut idle_since: Option<Instant> = None;
+    // With the handlers in place, so that a signal stops what this starts. Its handle is dropped:
+    // the pass runs to its end on its own, and nothing waits for it.
+    tokio::spawn(wake_cut_off(registry.clone(), own_env));
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     let server = server.clone();
-                    connections.spawn(serve_connection(server, stream));
+                    // The notice is taken before the task starts, so a stop announced from here
+                    // on reaches this connection too.
+                    let notice = server.notice();
+                    connections.spawn(serve_connection(server, notice, stream));
                 }
                 Err(error) => {
                     tracing::warn!(%error, "accept failed");
@@ -253,32 +241,29 @@ pub(crate) async fn run(
                 }
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            _ = poll.tick() => {}
-            _ = server.shutdown_requested() => {
-                tracing::info!("a Client asked the daemon to shut down");
+            kind = server.shutdown_requested() => {
+                tracing::info!(deliberate = kind == ShutdownKind::Deliberate,
+                    "a Client asked the daemon to shut down");
+                if kind == ShutdownKind::Deliberate {
+                    stop_deliberately(&server, listener).await;
+                }
                 return Ok(stopped_by(libc::SIGTERM, connections));
             }
             _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
             _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
             _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
         }
-        if wake_pass.is_finished() && connections.is_empty() && registry.live_roots().is_empty() {
-            if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace {
-                break;
-            }
-        } else {
-            idle_since = None;
-        }
     }
-    // Stop accepting, then leave. A Client that connects after this finds no socket and starts
-    // its own Daemon; one already in the accept backlog is closed with no answer, which the Client
-    // treats as no Daemon running (client/hello.rs) and starts its own too.
+}
+
+/// A stop the user asked for: the listener goes first, so a Client that wakes on the notice cannot
+/// connect to the dying Daemon, and then every connection is told. The notices share one deadline,
+/// so a Client that does not read holds nothing up. Each connection keeps its stream and its seat
+/// and parks, as under any stop, until the process exits.
+async fn stop_deliberately(server: &Server, listener: UnixListener) {
     drop(listener);
-    if let Err(error) = fs::remove_file(&socket) {
-        tracing::warn!(%error, "could not remove the socket");
-    }
-    tracing::info!("daemon idle; exiting");
-    Ok(Stop::Idle)
+    server.announce_stop();
+    server.notices_written().await;
 }
 
 /// The connections go with the process, not before it: a root must not see its Clients leave.
@@ -288,7 +273,18 @@ fn stopped_by(signal: i32, mut connections: JoinSet<()>) -> Stop {
     Stop::Signal(signal)
 }
 
-pub(crate) async fn serve_connection(server: Server, stream: UnixStream) {
+/// Serves one connection, holding the notice `notice` that the accept loop took for it before
+/// spawning this task.
+async fn serve_connection(server: Server, notice: StopNotice, stream: UnixStream) {
+    let (reader, writer) = stream.into_split();
+    if let Err(error) = server.serve_with(reader, writer, notice).await {
+        tracing::debug!(%error, "client stream failed");
+    }
+}
+
+/// Serves one connection on a stream nobody accepted, taking the notice itself: `Hosted` has one
+/// Client, no listener and no deliberate stop.
+pub(crate) async fn serve_one_connection(server: Server, stream: UnixStream) {
     let (reader, writer) = stream.into_split();
     if let Err(error) = server.serve(reader, writer).await {
         tracing::debug!(%error, "client stream failed");

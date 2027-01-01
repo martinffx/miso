@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use miso_client::{RpcError, ServerError};
+use miso_client::{RpcError, ServerError, ServerMessage};
 use miso_core::protocol::{Action, Outcome, Reply};
 
 use super::answered;
@@ -239,4 +239,40 @@ fn a_session_that_is_gone_does_not_say_that_the_prompt_may_still_run() {
     let stderr = failed(running);
     assert!(stderr.contains("could not connect again"), "{stderr}");
     assert!(!stderr.contains(MAY_STILL_RUN), "{stderr}");
+}
+
+/// Connecting again would start the Daemon the user stopped (`miso stop`).
+#[test]
+fn a_daemon_the_user_stopped_ends_the_run_which_does_not_connect_again() {
+    for taken_up in [true, false] {
+        let (mut daemon, running) = begin();
+        if taken_up {
+            daemon.take_up_prompt();
+        } else {
+            daemon.next_request();
+        }
+        daemon.send(&ServerMessage::DaemonStopped);
+        daemon.drop_connection();
+
+        let resume = daemon.resume_line();
+        let stderr = failed(running);
+        assert!(stderr.contains("the daemon was stopped"), "{stderr}");
+        assert!(stderr.contains(MAY_STILL_RUN), "{stderr}");
+        assert!(stderr.ends_with(&resume), "{stderr}");
+        assert!(!daemon.was_connected_to_again());
+    }
+}
+
+#[test]
+fn a_stop_of_the_daemon_after_ctrl_c_ends_the_run_as_interrupted() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    running.interrupt();
+    let (_, action) = daemon.next_request();
+    assert!(matches!(action, Action::Cancel { .. }), "{action:?}");
+    daemon.send(&ServerMessage::DaemonStopped);
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Interrupted, "{}", result.stderr);
+    assert!(result.stderr.contains(MAY_STILL_RUN), "{}", result.stderr);
 }

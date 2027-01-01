@@ -29,6 +29,7 @@ pub use reconnect::Reach;
 use stop::Cancel;
 
 const LOST: &str = "lost the connection to the daemon";
+const DAEMON_STOPPED: &str = "the daemon was stopped";
 const NO_ANSWER: &str = "the model gave no answer";
 const MISSING: &str =
     "the prompt is no longer in the session; another client may have taken it back";
@@ -304,6 +305,9 @@ impl<E: Write> Run<E> {
                 };
                 self.refused(id, reason)?;
             }
+            // The user stopped it (`miso stop`): connecting again would start it, and the work it
+            // stopped, without being asked. This run has no next prompt to wake it with.
+            Inbound::Message(ServerMessage::DaemonStopped) => return Err(self.daemon_stopped()),
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
@@ -389,6 +393,16 @@ impl<E: Write> Run<E> {
             {
                 tracing::warn!(%error, "could not send a decision");
             }
+        }
+    }
+
+    /// Why a run whose Daemon the user stopped fails.
+    fn daemon_stopped(&mut self) -> String {
+        let resume = self.resume_command();
+        if self.may_still_run() {
+            format!("{DAEMON_STOPPED}\n{MAY_STILL_RUN}\n{resume}")
+        } else {
+            format!("{DAEMON_STOPPED}\n{resume}")
         }
     }
 

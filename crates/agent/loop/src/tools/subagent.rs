@@ -49,7 +49,9 @@ pub(crate) fn delegation_tools(
             description: format!(
                 "Manage subagents. `start` begins an asynchronous assignment in a new subagent and \
                  returns its agent_id at once; its result arrives by itself, so do not poll or \
-                 wait for it. To follow up on or redirect a subagent that already has context, \
+                 wait for it. Give parallel implementation assignments disjoint file ownership and \
+                 run overlapping edits sequentially. \
+                 To follow up on or redirect a subagent that already has context, \
                  use `message` with its agent_id instead of starting another: status `steered` \
                  means a running subagent will take it at its next safe point, `started` means \
                  an idle one began a new assignment, whose result also arrives by itself. Send one \
@@ -83,6 +85,11 @@ fn advertised_agents_are_counted_only_on_main() {
     let tool = registry.eligible_tools("code").next().unwrap();
     let entry = "general: General-purpose agent for delegated work";
     assert!(tool.definition().description.ends_with(entry));
+    assert!(
+        tool.definition()
+            .description
+            .contains("disjoint file ownership and run overlapping edits sequentially")
+    );
     let ToolAttribution::Agents(entries) = tool.attribution() else {
         panic!("expected agents")
     };

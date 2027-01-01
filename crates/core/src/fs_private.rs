@@ -139,6 +139,14 @@ pub fn absolute(path: Option<PathBuf>) -> Option<PathBuf> {
     path.filter(|path| path.is_absolute())
 }
 
+/// Miso's state directory, as the environment gives it.
+pub(crate) fn state_dir() -> PathBuf {
+    state_dir_from(
+        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
 /// Miso's state directory: `$XDG_STATE_HOME/miso`, else `~/.local/state/miso`. Holds the log.
 pub(crate) fn state_dir_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
     absolute(xdg_state_home)

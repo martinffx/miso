@@ -150,8 +150,9 @@ impl SessionRegistry {
         })
     }
 
-    // review-decision: live_roots is read by the Daemon's idle exit (daemon/process.rs) and by the registry tests — a root is live exactly while a Client holds it or work executes, so idle exit and the tests observe roots starting and stopping through the same query.
+    // review-decision: live_roots is only read by the registry's tests (directly and through `Fixture::roots`), which is why it is `cfg(test)` — a root is live exactly while a Client holds it or work executes, so the tests observe roots starting and stopping through the one query the registry itself uses to decide a root is done.
     /// The ids of the roots the registry holds now, whatever their state.
+    #[cfg(test)]
     pub(crate) fn live_roots(&self) -> Vec<Uuid> {
         self.0.roots.lock().keys().copied().collect()
     }
@@ -248,6 +249,24 @@ impl SessionRegistry {
             wait(changing).await;
         }
         self.0.roots.every_saved()
+    }
+
+    /// How many live root Sessions have work that loading them would continue: a turn or a
+    /// message that is executing, its own or a Subagent's, as `Session::has_work_to_wake` reads
+    /// it. A root that only waits for an approval or an answer has none. The feeds are taken under
+    /// the lock and read after it, so no root's loop is held up by the count.
+    pub(crate) fn unfinished_sessions(&self) -> usize {
+        let feeds: Vec<FeedHandle> = self
+            .0
+            .roots
+            .lock()
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Live(root) => Some(root.feed.clone()),
+                Slot::Starting(_) | Slot::Closing(_) => None,
+            })
+            .collect();
+        feeds.iter().filter(|feed| feed.has_work_to_wake()).count()
     }
 
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
@@ -843,6 +862,8 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
     })
 }
 
+#[cfg(test)]
+mod count_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]

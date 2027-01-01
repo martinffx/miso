@@ -32,6 +32,8 @@ pub enum PickerKey {
     Previous,
     Select,
     Close,
+    /// Complete the query, or show the next match.
+    Complete,
 }
 
 /// A picker asked for. The Model Picker carries the Agent's providers it lists models from.

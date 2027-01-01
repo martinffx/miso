@@ -60,6 +60,13 @@ impl Install {
         let _ = conn.call("shutdown", json!({}));
     }
 
+    /// What the installed `miso` prints for `command`.
+    fn miso(&self, command: &str) -> String {
+        let mut miso = self.home.command_for(&self.path);
+        let output = miso.arg(command).output().expect("run miso");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
     fn handovers(&self) -> Vec<PathBuf> {
         let dir = self.home.socket();
         std::fs::read_dir(dir.parent().expect("the runtime directory"))
@@ -127,6 +134,37 @@ fn a_restart_onto_another_build_keeps_the_draft_cursor_session_and_plan_mode() {
     // cursor, on the "w", splits the draft.
     tui.wait_for_all(&["Updated", "0.3.0", "plan", "echo earlier", "hello", "orld"]);
     submit_with_a_mark_at_the_cursor(&mut tui);
+    assert_eq!(install.handovers(), Vec::<PathBuf>::new());
+}
+
+/// `miso stop` starts nothing and relaunches nothing. The next prompt starts the Daemon from the
+/// binary that is there by then.
+#[test]
+fn a_prompt_that_wakes_a_stopped_daemon_of_another_build_moves_the_tui_onto_it() {
+    let install = Install::new();
+    let _stop = StopDaemon(&install.home);
+    let mut tui = install.start();
+    tui.type_in("\x1b[Z");
+    tui.wait_for("plan");
+    tui.type_in("!echo earlier\r");
+    install.home.proxy.wait_for_connections(1);
+    tui.type_in("\x1b");
+    wait_until_stopped(&install.home);
+
+    assert!(install.miso("stop").contains("Stopped the miso daemon."));
+    tui.wait_for_all(&["daemon", "stopped"]);
+    install.replace("MISO_TEST_BUILD=0.3.0 exec \"$MISO\" \"$@\"");
+    // Long enough for a Daemon or a relaunch to have started.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(install.miso("status").contains("stopped"));
+
+    tui.type_in("go on\r");
+
+    tui.wait_for("\x1b[?1049l");
+    tui.wait_for("\x1b[?1049h");
+    // The answer it waits for may be drawn in place of the notice that it updated.
+    tui.wait_for_all(&["plan", "echo earlier", "go on"]);
+    assert!(install.miso("status").contains("0.3.0"));
     assert_eq!(install.handovers(), Vec::<PathBuf>::new());
 }
 

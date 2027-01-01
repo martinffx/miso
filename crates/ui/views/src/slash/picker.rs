@@ -1,4 +1,5 @@
 use miso_ui_store::ui::PickerKind;
+use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PickerItem {
@@ -6,6 +7,8 @@ pub(crate) struct PickerItem {
     pub label: String,
     pub description: String,
     pub current: bool,
+    /// The parts of `label` the query matched, as byte ranges in order.
+    pub(crate) marks: Vec<Range<usize>>,
     pub(crate) agent_badge: Option<(String, Option<miso_core::types::AgentColor>)>,
 }
 
@@ -20,6 +23,7 @@ impl PickerItem {
             label: label.into(),
             description: description.into(),
             current: false,
+            marks: Vec::new(),
             agent_badge: None,
         }
     }
@@ -91,7 +95,8 @@ impl PickerState {
     }
 
     pub(crate) fn visible_items(&self) -> Vec<&PickerItem> {
-        if self.kind == PickerKind::Files {
+        // The Composer Pickers hand over their rows already ranked.
+        if matches!(self.kind, PickerKind::Files | PickerKind::Commands) {
             return self.items.iter().collect();
         }
 
@@ -165,7 +170,7 @@ impl PickerState {
 }
 
 /// How well `query` (lowercase) names `item`: 0 exact, 1 prefix, 2 anything else. The name is the
-/// value or the label without its leading `/`, so commands, skills and models all rank.
+/// value or the label without its leading `/`.
 fn name_rank(item: &PickerItem, query: &str) -> u8 {
     [item.value.as_str(), item.label.as_str()]
         .into_iter()
@@ -204,7 +209,7 @@ mod tests {
 
     #[test]
     fn filtering_narrows_items_predictably() {
-        let mut picker = PickerState::new(PickerKind::Commands, items());
+        let mut picker = PickerState::new(PickerKind::Themes, items());
         for ch in "theme".chars() {
             picker.append_query(ch);
         }
@@ -212,6 +217,19 @@ mod tests {
         let visible = picker.visible_items();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].value, "theme");
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_slash_is_ranked_without_it() {
+        let rows = vec![
+            PickerItem::new("1", "Audit src errors", ""),
+            PickerItem::new("2", "/src cleanup", ""),
+        ];
+        let mut picker = PickerState::new(PickerKind::Agents, rows);
+
+        picker.set_query("src");
+
+        assert_eq!(picker.visible_items()[0].value, "2");
     }
 
     #[test]
@@ -275,7 +293,7 @@ mod tests {
 
     #[test]
     fn set_query_filters_like_typing_and_the_same_query_keeps_the_selection() {
-        let mut picker = PickerState::new(PickerKind::Commands, items());
+        let mut picker = PickerState::new(PickerKind::Themes, items());
         picker.set_query("e");
         picker.select_next();
         let moved = picker.selected();

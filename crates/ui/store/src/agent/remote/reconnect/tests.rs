@@ -2,7 +2,8 @@ use super::*;
 use crate::agent::remote::fake::FakeConnection;
 use crate::agent::{AgentStore, SubmissionSource, agent_gone, mode};
 use crate::test_support::open_params;
-use miso_client::{ClientMessage, Inbound};
+use crate::turn::TurnSummary;
+use miso_client::{ClientMessage, Inbound, ServerMessage};
 use miso_core::config::{Config, ConfigState, ModelId};
 use miso_core::protocol::Action;
 use miso_core::types::{LiveChange, Session};
@@ -219,4 +220,135 @@ fn a_refusal_as_too_old_waits_for_the_runtime_to_give_up() {
     let error = store.root().unwrap().live().error().unwrap().to_string();
     assert!(error.contains("too old"), "{error}");
     assert!(agent_gone(store.state()));
+}
+
+// ---- a wake, after the user stopped the Daemon
+
+fn stop_daemon(store: &mut AgentStore, wire: &FakeConnection) {
+    wire.arrive(Inbound::Message(ServerMessage::DaemonStopped));
+    store.drain_inbound();
+    store.pin_root();
+}
+
+/// Sends "hi", and says whether it went out.
+fn send(store: &mut AgentStore) -> bool {
+    store
+        .submit("hi".into(), SubmissionSource::Picker)
+        .is_some()
+}
+
+fn is_prompt(action: &Action) -> bool {
+    matches!(action, Action::SubmitComposer { text, .. } if text == "hi")
+}
+
+#[test]
+fn a_wake_asks_for_the_mode_before_it_sends_the_prompt() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "plan"));
+    stop_daemon(&mut store, &wire);
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+
+    assert!(send(&mut store));
+
+    let sent = actions(wire.sent());
+    assert_eq!(sent[0], Action::SetMode("plan".into()));
+    assert!(is_prompt(&sent[1]), "{sent:?}");
+    assert_eq!(sent.len(), 2);
+    assert!(!store.is_stopped());
+}
+
+#[test]
+fn a_wake_gives_a_session_with_no_turns_its_model_back() {
+    let picked: ModelId = "openai/gpt-5.5".parse().unwrap();
+    let mut before = root(Uuid::new_v4(), "code");
+    miso_core::types::apply_model(&mut before, picked.clone());
+    let (mut store, wire) = store(before);
+    stop_daemon(&mut store, &wire);
+    let new = Uuid::new_v4();
+    let mut after = root(new, "code");
+    let configured = after.live().config().unwrap().effective_model();
+    miso_core::types::apply_model(&mut after, configured);
+    wire.wakes_with(Ok(snapshot(after)));
+
+    assert!(send(&mut store));
+
+    let sent = actions(wire.sent());
+    assert_eq!(sent[0], Action::SetModel(picked));
+    assert!(is_prompt(&sent[1]), "{sent:?}");
+    store.pin_root();
+    assert_eq!(store.root().unwrap().id(), new);
+}
+
+#[test]
+fn a_pick_refused_while_stopped_does_not_replace_what_a_wake_restores() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "plan"));
+    stop_daemon(&mut store, &wire);
+    store.set_mode("review".into());
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+
+    assert!(send(&mut store));
+
+    assert_eq!(actions(wire.sent())[0], Action::SetMode("plan".into()));
+}
+
+#[test]
+fn a_wake_that_failed_still_restores_the_mode_on_the_next_try() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "plan"));
+    wire.reconnects_with(Ok(snapshot(root(id, "code"))));
+    drop_connection(&mut store, &wire);
+    stop_daemon(&mut store, &wire);
+    let before = wire.sent().len();
+    wire.wakes_with(Err("no".into()));
+    assert!(!send(&mut store));
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+
+    assert!(send(&mut store));
+
+    let sent = actions(wire.sent().split_off(before));
+    assert_eq!(sent[0], Action::SetMode("plan".into()));
+    assert!(is_prompt(&sent[1]), "{sent:?}");
+}
+
+#[test]
+fn a_wake_reports_the_version_it_reached() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "code"));
+    stop_daemon(&mut store, &wire);
+    assert_eq!(store.take_reached(), None);
+    let daemon = Version::parse("0.3.0+abc").unwrap();
+    wire.wakes_with_version(Ok(snapshot(root(id, "code"))), daemon.clone());
+
+    assert!(send(&mut store));
+
+    assert_eq!(store.take_reached(), Some(Reached::Daemon(daemon)));
+}
+
+#[test]
+fn a_wake_refused_as_too_old_is_reported_and_stays_stopped() {
+    let id = Uuid::new_v4();
+    let (mut store, wire) = store(root(id, "plan"));
+    stop_daemon(&mut store, &wire);
+    wire.refuses_wake_as_too_old();
+
+    assert!(!send(&mut store));
+    assert_eq!(store.take_reached(), Some(Reached::Refused));
+    // The Runtime has no newer binary to relaunch onto.
+    store.give_up();
+
+    assert!(store.is_stopped());
+    assert!(!store.is_closed());
+    wire.wakes_with(Ok(snapshot(root(id, "code"))));
+    assert!(send(&mut store), "a later prompt tries again");
+}
+
+#[test]
+fn a_prompt_the_stop_left_unanswered_is_in_doubt() {
+    let (mut store, wire) = store(root(Uuid::new_v4(), "code"));
+    assert!(send(&mut store));
+
+    stop_daemon(&mut store, &wire);
+
+    assert!(store.prompt_in_doubt());
 }

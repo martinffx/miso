@@ -322,14 +322,16 @@ impl<T: MisoTerminal> Runtime<T> {
         Ok(())
     }
 
-    /// Whether the relaunch waits: a prompt holds typed text, which is no draft, and a submitted
-    /// prompt's text is still in the draft, so it would come back unsent. A TUI refused as too
-    /// old can do neither, so it does not wait.
+    /// Whether the relaunch waits: a prompt holds typed text, which is no draft, a submitted
+    /// prompt's text is still in the draft, so it would come back unsent, and a Daemon the user
+    /// stopped would be started again. A TUI refused as too old can do neither of the first two,
+    /// and the Daemon that refused it runs, so it does not wait.
     fn holds(&self, trigger: &Reached) -> bool {
         match trigger {
             Reached::Refused => false,
             Reached::Daemon(_) => {
-                waiting_prompt_kind(&self.agent).is_some()
+                self.agent.borrow().is_stopped()
+                    || waiting_prompt_kind(&self.agent).is_some()
                     || awaiting(self.agent.borrow().state()).is_some()
             }
         }

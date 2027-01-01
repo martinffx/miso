@@ -106,21 +106,23 @@ pub(crate) fn render_list(
         .into_iter()
         .zip(picker.visible_items())
         .map(|(row, item)| {
-            let mut spans = vec![Span::styled(row.primary, theme.primary_bold)];
+            let mut spans = match &item.agent_badge {
+                Some((name, color)) => {
+                    let badge = miso_ui_components::agent_header::badge(name, *color, theme);
+                    // In the File Reference picker the badge stands for the name.
+                    if picker.kind() == PickerKind::Files {
+                        vec![badge]
+                    } else {
+                        let mut spans = vec![badge, Span::raw(" ")];
+                        spans.extend(label_spans(row.primary, item, theme));
+                        spans
+                    }
+                }
+                None => label_spans(row.primary, item, theme),
+            };
             if !row.secondary.is_empty() {
                 spans.push(Span::styled(" - ", theme.secondary));
                 spans.push(Span::styled(row.secondary, theme.secondary));
-            }
-            if let Some((name, color)) = &item.agent_badge {
-                if picker.kind() == PickerKind::Files {
-                    spans[0] = miso_ui_components::agent_header::badge(name, *color, theme);
-                } else {
-                    spans.insert(
-                        0,
-                        miso_ui_components::agent_header::badge(name, *color, theme),
-                    );
-                    spans.insert(1, Span::raw(" "));
-                }
             }
             ListItem::new(Line::from(spans))
         })
@@ -150,6 +152,33 @@ pub(crate) fn render_list(
         .style(Style::default());
 
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// `text`, which is `item`'s label made safe to draw, with the letters that matched in the accent
+/// and underlined. The underline is what shows on the selected row, which is all accent.
+fn label_spans(text: String, item: &PickerItem, theme: &UiTheme) -> Vec<Span<'static>> {
+    let plain = |part: &str| Span::styled(part.to_string(), theme.primary_bold);
+    let marked = theme.primary_bold.fg(theme.accent).underlined();
+    // The marks are places in the label: they hold only if making it safe left it as it was
+    // up to the last of them.
+    let end = item.marks.last().map_or(0, |range| range.end);
+    if end == 0
+        || !item
+            .label
+            .get(..end)
+            .is_some_and(|label| text.starts_with(label))
+    {
+        return vec![Span::styled(text, theme.primary_bold)];
+    }
+    let mut spans = Vec::new();
+    let mut drawn = 0;
+    for range in &item.marks {
+        spans.push(plain(&text[drawn..range.start]));
+        spans.push(Span::styled(text[range.clone()].to_string(), marked));
+        drawn = range.end;
+    }
+    spans.push(plain(&text[drawn..]));
+    spans
 }
 
 fn format_row(item: &PickerItem) -> PickerRow {

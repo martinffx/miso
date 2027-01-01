@@ -36,7 +36,7 @@ use miso_session::StartupSessionMode;
 use miso_ui::exit_summary::{self, ResumableSession};
 use miso_ui::{CrashReports, Handover, LoadWarning, Relaunch, Restored};
 use miso_ui_store::AgentStore;
-use miso_ui_store::agent::remote::{DaemonConnection, Reconnected};
+use miso_ui_store::agent::remote::{DaemonConnection, Reconnected, Unwritten};
 use miso_ui_store::turn::TurnSummary;
 use ratatui::text::Line;
 use uuid::Uuid;
@@ -383,7 +383,9 @@ impl Ended {
 }
 
 /// The Client as the Agent Store drives it. When the connection drops the store asks it to
-/// connect again, once, and it notes why when that fails, for `ClientApp::run` to say.
+/// connect again, once, and it notes why when that fails, for `ClientApp::run` to say. A wake
+/// after a stop the user asked for connects the same way but ends nothing when it fails: the
+/// store stays stopped and the user can send again.
 struct Link {
     client: Mutex<Client>,
     /// The Session last opened and its Workspace Root, from which it is resumed: a launch folder
@@ -402,19 +404,11 @@ impl Link {
     fn opened(&self) -> MutexGuard<'_, (Uuid, PathBuf)> {
         self.opened.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-impl DaemonConnection for Link {
-    fn send(&self, message: &ClientMessage) -> io::Result<()> {
-        self.client().send(message)
-    }
-
-    fn drain(&self) -> Vec<Inbound> {
-        self.client().drain().collect()
-    }
-
-    /// Blocks the frame while it connects, starting a Daemon if none is listening.
-    fn reconnect(&self, open: &OpenParams) -> Reconnected {
+    /// Blocks while it connects to the Daemon, starting one if none is listening, and seats the
+    /// Client on the Session `open` names. With `ending`, a failure ends the Client, and why is
+    /// noted for `ClientApp::run` to print.
+    fn connect(&self, open: &OpenParams, ending: bool) -> Reconnected {
         let mut open = open.clone();
         let (opened, root) = self.opened().clone();
         if matches!(open.start, OpenStart::Resume { id } if id == opened) {
@@ -434,14 +428,48 @@ impl DaemonConnection for Link {
             }
             Err(error) => {
                 let why = error.to_string();
-                // Said at quit, unless the UI relaunches past it, which ends this process.
-                self.ended.note(why.clone());
+                if ending {
+                    // Said at quit, unless the UI relaunches past it, which ends this process.
+                    self.ended.note(why.clone());
+                }
                 match error {
                     ConnectError::ClientTooOld => Reconnected::TooOld(why),
                     error => Reconnected::Failed(io::Error::other(error)),
                 }
             }
         }
+    }
+}
+
+impl DaemonConnection for Link {
+    /// Writes `message`, saying why it did not go out. A message the Client refuses before writing
+    /// it — over the line limit, say — is `Refused`: the connection is still up, so no answer can
+    /// come. Anything else is a broken connection, whose drop is on its way.
+    fn send(&self, message: &ClientMessage) -> Result<(), Unwritten> {
+        match self.client().send(message) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                Err(Unwritten::Refused(error.to_string()))
+            }
+            Err(_) => Err(Unwritten::Dropped),
+        }
+    }
+
+    fn drain(&self) -> Vec<Inbound> {
+        self.client().drain().collect()
+    }
+
+    /// Blocks the frame while it connects, starting a Daemon if none is listening. A failure is
+    /// the end of the Client, unless it relaunches: nothing can be sent again, and
+    /// `ClientApp::run` says why.
+    fn reconnect(&self, open: &OpenParams) -> Reconnected {
+        self.connect(open, true)
+    }
+
+    /// A wake for the submission that follows it. A failure ends nothing: the store is stopped
+    /// again and the user can send, which wakes a Daemon once more.
+    fn wake(&self, open: &OpenParams) -> Reconnected {
+        self.connect(open, false)
     }
 }
 

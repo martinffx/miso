@@ -65,29 +65,38 @@ pub enum ReplyOutcome {
     Failed { declined: bool },
 }
 
-/// Selector: the Waiting Session to prompt for, with each item marked sent or open.
+/// Selector: the Waiting Session to prompt for, with each item marked sent or open. None while
+/// the Daemon is stopped: nothing could answer a prompt, and one holding the keys would keep the
+/// user out of the Composer. The next Snapshot restores what waits.
 pub fn prompt_head(state: &AgentState) -> Option<PromptHead> {
-    state.prompts.head()
+    (!state.stopped).then(|| state.prompts.head()).flatten()
 }
 
 /// Selector: what the head Waiting Session shows first, an approval or a question. O(1) and
-/// copies nothing, unlike [`prompt_head`].
+/// copies nothing, unlike [`prompt_head`]. None while the Daemon is stopped.
 pub fn waiting_kind(state: &AgentState) -> Option<WaitingKind> {
-    state.prompts.waiting_kind()
+    (!state.stopped)
+        .then(|| state.prompts.waiting_kind())
+        .flatten()
 }
 
 /// Selector: a prompt still waits on the user. An answer already sent no longer counts, so the
-/// UI shows work again before the Agent applies it.
+/// UI shows work again before the Agent applies it. None waits while the Daemon is stopped.
 pub fn waits_on_user(state: &AgentState) -> bool {
-    state
-        .prompts
-        .shown()
-        .is_some_and(PromptQueue::waits_on_user)
+    !state.stopped
+        && state
+            .prompts
+            .shown()
+            .is_some_and(PromptQueue::waits_on_user)
 }
 
-/// Selector: how many Waiting Sessions have something to show.
+/// Selector: how many Waiting Sessions have something to show. None while the Daemon is stopped.
 pub fn sessions_waiting(state: &AgentState) -> usize {
-    state.prompts.sessions_waiting()
+    if state.stopped {
+        0
+    } else {
+        state.prompts.sessions_waiting()
+    }
 }
 
 /// Selector: why the Agent did not apply the reply to question `id`, until it is sent again.

@@ -18,3 +18,4 @@ pub use herdr_status::clear_if_herdr;
 pub use relaunch::{Handover, Relaunch, Restored, resume_command};
 pub(crate) use run::Runtime;
 pub use terminal::restore_terminal_modes;
+pub(crate) use terminal::{StandaloneTerminal, process_tty};

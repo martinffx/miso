@@ -11,7 +11,7 @@ use miso_ui_components::projection::truncate_to_display_width;
 use miso_ui_components::text::{SafeText, wrap_words};
 use miso_ui_components::theme::UiTheme;
 use miso_ui_components::thinking_indicator::{TurnProgress, Working};
-use miso_ui_store::agent::{agent_error, agent_gone, awaiting, child, waits_on_user};
+use miso_ui_store::agent::{agent_error, agent_gone, awaiting, child, stopped, waits_on_user};
 use miso_ui_store::turn::{CurrentRun, TurnSummary};
 use miso_ui_store::turn::{SessionTurnMemo, selected_turn};
 use miso_ui_store::ui::inspected;
@@ -45,22 +45,33 @@ pub fn activity_props(
     let tick = ui.borrow().select(|state| state.phase);
     let awaiting = awaiting(agent.borrow().state()).is_some();
     let prompting = waits_on_user(agent.borrow().state());
-    let wait = wait_text(agent.borrow().root(), ui.borrow().select(|state| state.now));
+    // A stopped Daemon is not running anything: a Provider Pause left on the Session is stale.
+    // Behaviour asks `is_stopped`; `stopped` is only the line the row shows.
+    let stopped = stopped(&agent.borrow());
+    let wait = if agent.borrow().is_stopped() {
+        None
+    } else {
+        wait_text(agent.borrow().root(), ui.borrow().select(|state| state.now))
+    };
     // An interruption the user just asked for is theirs, not a turn given up.
     let given_up = !hold && gave_up(agent.borrow().root(), &shown.own);
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
     let gone = agent_gone(agent.borrow().state());
-    let turn = match (agent_error(agent.borrow().state()), shown.summary) {
-        (Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
+    let turn = match (stopped, agent_error(agent.borrow().state()), shown.summary) {
+        // A stopped Daemon keeps its line on show until the user sends something, over any stale
+        // turn it left behind.
+        (Some(stopped), _, _) => stopped,
+        // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
+        (None, Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
             TurnSummary::Error(error.to_string())
         }
         // While a call waits, the Session's own interruption is an earlier turn's.
-        (_, TurnSummary::Interrupted)
+        (None, _, TurnSummary::Interrupted)
             if wait.is_some() && shown.own == TurnSummary::Interrupted =>
         {
             TurnSummary::Idle
         }
-        (_, summary) => summary,
+        (None, _, summary) => summary,
     };
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_) | TurnSummary::Notice(_));
@@ -99,12 +110,13 @@ fn viewed_activity_props(
     let own = memo.of(session);
     let notice = ui.borrow().select(|state| state.turn.notice());
     let given_up = gave_up(Some(session), &own.summary);
-    let turn = match (notice, agent_error(state), own.summary) {
-        (Some(notice), _, _) => notice,
-        (None, Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
+    let turn = match (stopped(&agent), notice, agent_error(state), own.summary) {
+        (Some(stopped), _, _, _) => stopped,
+        (None, Some(notice), _, _) => notice,
+        (None, None, Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
             TurnSummary::Error(error.to_string())
         }
-        (None, _, summary) => summary,
+        (None, None, _, summary) => summary,
     };
     ActivityProps::new(
         turn,
@@ -116,10 +128,13 @@ fn viewed_activity_props(
         tick,
     )
     .with_working(working(ui, Some(session), own.current))
-    .with_wait(wait_text(
-        Some(session),
-        ui.borrow().select(|state| state.now),
-    ))
+    // A stopped Daemon runs nothing: a Provider Pause left on the child is stale. Behaviour asks
+    // `is_stopped`; `stopped` is only the line the row shows.
+    .with_wait(if agent.is_stopped() {
+        None
+    } else {
+        wait_text(Some(session), ui.borrow().select(|state| state.now))
+    })
     .with_given_up(given_up)
 }
 
@@ -318,6 +333,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 #[cfg(test)]
 mod tests {
     mod restart;
+    mod stop;
 
     use super::*;
     use miso_core::provider::types::{PauseReason, ProviderPause};

@@ -1,24 +1,28 @@
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::test_support::{Fixture, eventually, instant};
-use miso_client::OpenStart;
+use crate::test_support::{Exchange, Fixture, dial, eventually, instant, stopped};
+use miso_client::{ClientCall, OpenParams, OpenStart, ServerResult};
 use miso_core::project::ClientEnv;
+use uuid::Uuid;
 
-const GRACE: Duration = Duration::from_millis(200);
+mod stop;
 
-fn start(fixture: &Fixture, grace: Duration) -> JoinHandle<io::Result<Stop>> {
+/// The Idle Grace the Daemon used to exit after, long since gone: a Daemon alive that long after
+/// its last Client left is one nothing ends but a `shutdown`, a signal or a crash.
+const FORMER_IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
+
+fn start(fixture: &Fixture) -> JoinHandle<io::Result<Stop>> {
     let (dir, registry) = (fixture.tmp.path().join("run"), fixture.registry.clone());
     tokio::spawn(async move {
         let lock = InstanceLock::take(&dir)?;
         run(
             &lock,
             &dir,
-            grace,
             registry,
             miso_client::test_build_id(),
             ClientEnv::default(),
@@ -27,102 +31,126 @@ fn start(fixture: &Fixture, grace: Duration) -> JoinHandle<io::Result<Stop>> {
     })
 }
 
+/// The Daemon's runtime directory, which holds its lock and its socket.
+fn run_dir(fixture: &Fixture) -> PathBuf {
+    fixture.tmp.path().join("run")
+}
+
 fn socket(fixture: &Fixture) -> PathBuf {
-    fixture.tmp.path().join("run").join(SOCKET_FILE)
+    run_dir(fixture).join(SOCKET_FILE)
 }
 
-async fn connect(fixture: &Fixture) -> UnixStream {
-    let path = socket(fixture);
-    eventually("the socket accepts", || {
-        std::os::unix::net::UnixStream::connect(&path).is_ok()
-    })
-    .await;
-    UnixStream::connect(&path).await.unwrap()
+/// Connects to the Daemon and greets it: a Daemon answers `hello` only while it serves.
+async fn connect(fixture: &Fixture) -> Exchange {
+    let mut client = dial(&run_dir(fixture)).await;
+    client.hello().await;
+    client
 }
 
-async fn stopped(daemon: JoinHandle<io::Result<Stop>>) -> Stop {
-    tokio::time::timeout(Duration::from_secs(10), daemon)
-        .await
-        .expect("the daemon stops")
-        .unwrap()
-        .unwrap()
+/// Moves the test clock past the Idle Grace the Daemon used to exit after, without waiting it out,
+/// then lets time run again. The clock is paused only here: a paused clock advances itself to the
+/// next timer whenever the runtime has no work to do, which would fire a test's own deadlines
+/// early.
+async fn pass_the_former_grace() {
+    // A timer a call leaves behind starts when it first runs.
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    // A second at a step, for twice the grace: whatever watches the clock, whatever its period,
+    // sees the whole of the grace go by.
+    for _ in 0..(FORMER_IDLE_GRACE.as_secs() * 2) {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        // A timer re-arms from when it fires: let the Daemon run before the next step.
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+    }
+    tokio::time::resume();
+}
+
+/// Stops a Daemon the test has finished with, the one way a Daemon stops in these tests.
+async fn shut_down(fixture: &Fixture, daemon: JoinHandle<io::Result<Stop>>) -> Stop {
+    let mut client = connect(fixture).await;
+    client.shut_down().await;
+    stopped(daemon).await
 }
 
 #[tokio::test]
 async fn a_second_daemon_fails_on_the_lock_and_the_first_keeps_serving() {
     let fixture = Fixture::new(instant("hi")).await;
-    let first = start(&fixture, Duration::from_secs(60));
+    let first = start(&fixture);
     let _client = connect(&fixture).await;
 
-    let error = InstanceLock::take(&fixture.tmp.path().join("run")).unwrap_err();
+    let error = InstanceLock::take(&run_dir(&fixture)).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(!first.is_finished());
-    UnixStream::connect(socket(&fixture)).await.unwrap();
+    connect(&fixture).await;
     first.abort();
 }
 
 #[tokio::test]
 async fn the_lock_is_free_once_the_daemon_has_stopped() {
     let fixture = Fixture::new(instant("hi")).await;
-    assert_eq!(stopped(start(&fixture, GRACE)).await, Stop::Idle);
+    assert_eq!(
+        shut_down(&fixture, start(&fixture)).await,
+        Stop::Signal(libc::SIGTERM)
+    );
 
-    assert_eq!(stopped(start(&fixture, GRACE)).await, Stop::Idle);
+    assert_eq!(
+        shut_down(&fixture, start(&fixture)).await,
+        Stop::Signal(libc::SIGTERM)
+    );
+}
+
+/// The Daemon has no idle exit: with no Client and no live root it keeps serving, long after the
+/// Idle Grace it used to exit on, and it answers a Client once that time has passed.
+#[tokio::test]
+async fn a_daemon_with_no_client_and_no_live_root_keeps_serving() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let daemon = start(&fixture);
+    eventually("the socket is bound", || socket(&fixture).exists()).await;
+
+    // Nobody has connected at all.
+    pass_the_former_grace().await;
+    assert!(!daemon.is_finished(), "no exit with no Client");
+
+    // One Client greets the Daemon and leaves: no Client holds it and no root is live.
+    drop(connect(&fixture).await);
+    // The Daemon reaps the connection before the clock jumps again.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    pass_the_former_grace().await;
+    assert!(!daemon.is_finished(), "no exit after its last Client left");
+
+    // And it still answers, as only a Daemon that serves does.
+    let mut client = connect(&fixture).await;
+    client.shut_down().await;
+    assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
 }
 
 #[tokio::test]
 async fn a_shutdown_request_is_answered_and_stops_the_daemon_as_a_signal_does() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let fixture = Fixture::new(instant("hi")).await;
-    let daemon = start(&fixture, Duration::from_secs(60));
-    let (read, mut write) = connect(&fixture).await.into_split();
-    let mut read = BufReader::new(read);
-    let id = uuid::Uuid::new_v4();
-    let hello = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "hello",
-        "params": {"version": "0.0.0"}});
-    let shutdown = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "shutdown",
-        "params": {}});
-    let mut line = String::new();
+    let daemon = start(&fixture);
+    let mut client = connect(&fixture).await;
+    client.shut_down().await;
 
-    write
-        .write_all(format!("{hello}\n{shutdown}\n").as_bytes())
-        .await
-        .unwrap();
-    read.read_line(&mut line).await.unwrap();
-    line.clear();
-    read.read_line(&mut line).await.unwrap();
-
-    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(answer["result"], "Shutdown");
     assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
 }
 
 /// A stop is a crash: a root that saw its Clients leave would close, which a crash does not do.
 #[tokio::test]
 async fn a_stopped_daemon_keeps_its_clients_until_the_process_ends() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let fixture = Fixture::new(instant("hi")).await;
-    let daemon = start(&fixture, Duration::from_secs(60));
-    let (read, mut write) = connect(&fixture).await.into_split();
-    let mut lines = BufReader::new(read).lines();
-    let id = uuid::Uuid::new_v4();
-    for (method, params) in [
-        ("hello", serde_json::json!({"version": "0.0.0"})),
-        (
-            "open",
-            serde_json::json!({"start": "New", "cwd": fixture.launch(), "env": {"SHELL": "/bin/sh"}}),
-        ),
-        ("shutdown", serde_json::json!({})),
-    ] {
-        let request =
-            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        write
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .unwrap();
-        let answer = lines.next_line().await.unwrap().unwrap();
-        assert!(answer.contains("result"), "{answer}");
-    }
+    let daemon = start(&fixture);
+    let mut client = connect(&fixture).await;
+    let open = ClientCall::Open(OpenParams {
+        start: OpenStart::New,
+        cwd: fixture.launch(),
+        env: BTreeMap::from([("SHELL".to_owned(), "/bin/sh".to_owned())]),
+    });
+    let opened = client.call(Uuid::new_v4(), open).await;
+    assert!(matches!(opened, ServerResult::Opened(_)), "{opened:?}");
+    client.shut_down().await;
 
     assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
 
@@ -133,10 +161,10 @@ async fn a_stopped_daemon_keeps_its_clients_until_the_process_ends() {
 #[tokio::test]
 async fn the_runtime_directory_and_lock_are_private() {
     let fixture = Fixture::new(instant("hi")).await;
-    let daemon = start(&fixture, Duration::from_secs(60));
+    let daemon = start(&fixture);
     let _client = connect(&fixture).await;
 
-    let dir = fixture.tmp.path().join("run");
+    let dir = run_dir(&fixture);
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join(LOCK_FILE)), 0o600);
@@ -146,7 +174,7 @@ async fn the_runtime_directory_and_lock_are_private() {
 #[tokio::test]
 async fn a_stale_socket_is_replaced() {
     let fixture = Fixture::new(instant("hi")).await;
-    let dir = fixture.tmp.path().join("run");
+    let dir = run_dir(&fixture);
     create_private_directory(&dir).unwrap();
     drop(std::os::unix::net::UnixListener::bind(socket(&fixture)).unwrap());
     assert!(socket(&fixture).exists());
@@ -158,39 +186,17 @@ async fn a_stale_socket_is_replaced() {
     })
     .await;
 
-    let daemon = start(&fixture, GRACE);
+    let daemon = start(&fixture);
 
-    let _client = connect(&fixture).await;
-    drop(_client);
-    assert_eq!(stopped(daemon).await, Stop::Idle);
+    assert_eq!(
+        shut_down(&fixture, daemon).await,
+        Stop::Signal(libc::SIGTERM)
+    );
 }
 
+/// A root that closes leaves the Daemon serving: nothing but a stop ends it.
 #[tokio::test]
-async fn an_idle_daemon_exits_after_the_grace_and_removes_its_socket() {
-    let fixture = Fixture::new(instant("hi")).await;
-    let started = Instant::now();
-
-    assert_eq!(stopped(start(&fixture, GRACE)).await, Stop::Idle);
-
-    assert!(started.elapsed() >= GRACE);
-    assert!(!socket(&fixture).exists());
-}
-
-#[tokio::test]
-async fn a_connected_client_keeps_the_daemon_alive_until_it_leaves() {
-    let fixture = Fixture::new(instant("hi")).await;
-    let daemon = start(&fixture, GRACE);
-    let client = connect(&fixture).await;
-
-    tokio::time::sleep(GRACE * 3).await;
-    assert!(!daemon.is_finished());
-
-    drop(client);
-    assert_eq!(stopped(daemon).await, Stop::Idle);
-}
-
-#[tokio::test]
-async fn a_live_root_keeps_the_daemon_alive_until_it_stops() {
+async fn a_root_that_closes_leaves_the_daemon_serving() {
     let fixture = Fixture::new(instant("hi")).await;
     let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
     let attached = fixture
@@ -198,14 +204,25 @@ async fn a_live_root_keeps_the_daemon_alive_until_it_stops() {
         .open(OpenStart::New, fixture.launch(), env)
         .await
         .unwrap();
-    // Started once the root is live: a slow open must not use up the grace.
-    let daemon = start(&fixture, GRACE);
+    let daemon = start(&fixture);
 
-    tokio::time::sleep(GRACE * 3).await;
-    assert!(!daemon.is_finished());
-
+    // The Daemon serves while the root is live, and holds no Client once this one leaves.
+    connect(&fixture).await;
     drop(attached);
-    assert_eq!(stopped(daemon).await, Stop::Idle);
+    eventually("the root closes", || {
+        fixture.registry.live_roots().is_empty()
+    })
+    .await;
+    // The Daemon let the root's slot go before the clock jumps.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    pass_the_former_grace().await;
+    assert!(!daemon.is_finished(), "no exit once the last root closed");
+
+    assert_eq!(
+        shut_down(&fixture, daemon).await,
+        Stop::Signal(libc::SIGTERM)
+    );
     fixture.settle().await;
 }
 

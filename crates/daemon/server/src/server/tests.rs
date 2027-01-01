@@ -96,6 +96,8 @@ impl Client {
                 ServerMessage::SessionUpdate { session_id, update } => {
                     self.updates.push_back((session_id, update));
                 }
+                // About the connection, not an answer to a call.
+                ServerMessage::DaemonStopped => {}
             }
         }
     }
@@ -207,6 +209,7 @@ mod following;
 mod limits;
 mod plan_handoff;
 mod sessions;
+mod stop;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_submit_is_accepted_as_a_user_turn() {
@@ -387,7 +390,9 @@ async fn shutdown_needs_hello_then_answers_and_only_then_asks_the_daemon_to_stop
     let mut client = f.connect_to(server.clone(), 1 << 20);
     let stopping = || tokio::time::timeout(Duration::from_millis(300), server.shutdown_requested());
 
-    let early = client.call(ClientCall::Shutdown(ShutdownParams {})).await;
+    let early = client
+        .call(ClientCall::Shutdown(ShutdownParams::default()))
+        .await;
     assert!(
         matches!(early, Err(RpcError::InvalidRequest(_))),
         "{early:?}"
@@ -398,13 +403,18 @@ async fn shutdown_needs_hello_then_answers_and_only_then_asks_the_daemon_to_stop
     );
 
     client.hello().await;
-    let answered = client.call(ClientCall::Shutdown(ShutdownParams {})).await;
+    let answered = client
+        .call(ClientCall::Shutdown(ShutdownParams::default()))
+        .await;
 
     assert!(
         matches!(answered, Ok(ServerResult::Shutdown)),
         "{answered:?}"
     );
-    stopping().await.expect("the Daemon is told to stop");
+    assert_eq!(
+        stopping().await.expect("the Daemon is told to stop"),
+        ShutdownKind::Restart
+    );
     client.hang_up().await;
 }
 

@@ -168,6 +168,25 @@ fn responses_owned_body_fields_cover_every_field_the_request_serializes() {
 }
 
 #[test]
+fn progress_nudge_reaches_responses_once_without_todos() {
+    let prompt = projection(
+        "sys",
+        vec![PromptTurn::User {
+            content: "hello".into(),
+        }],
+    )
+    .with_progress_nudge(miso_core::projection::ProgressNudge::Rewrites);
+    let request = build_request(&prompt, &CallSettings::default(), &test_policy());
+    assert_eq!(request.input.len(), 2);
+    let message = input_message(&request.input[1]);
+    assert_eq!(message.role, "user");
+    let ResponsesContentPart::InputText { text } = &message.content[0] else {
+        panic!("expected runtime text")
+    };
+    assert_eq!(text, &prompt.runtime_checklist_message().unwrap());
+}
+
+#[test]
 fn todo_runtime_context_is_last_authoritative_data_and_keeps_native_history() {
     use miso_core::projection::RuntimeContext;
     let snapshot =

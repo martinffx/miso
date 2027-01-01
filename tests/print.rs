@@ -587,3 +587,27 @@ fn a_run_whose_folder_became_a_repository_still_reopens_its_session() {
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     assert_eq!(output.stdout, "forty-two");
 }
+
+/// Connecting again would start the Daemon, and the work, that the user stopped.
+#[test]
+fn miso_stop_ends_a_run_and_the_daemon_stays_stopped() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    drop(home.client());
+    let print = Print::spawn(&home, &mut miso(&home, &["-p", "hi"]));
+    home.proxy.wait_for_connections(1);
+
+    let stopped = run(&home, &["stop"]);
+    let output = print.output();
+
+    assert_eq!(stopped.code, Some(0), "{}", stopped.stderr);
+    assert_eq!(output.code, Some(1), "{}", output.stderr);
+    assert!(
+        output.stderr.contains("the daemon was stopped"),
+        "{}",
+        output.stderr
+    );
+    resumable(&output.stderr);
+    let status = run(&home, &["status"]);
+    assert!(status.stdout.contains("stopped"), "{}", status.stdout);
+}

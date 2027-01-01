@@ -9,11 +9,11 @@ mod restore;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 
-pub use client::hello::{Standing, Target};
+pub use client::hello::{Standing, Started, StopOutcome, Target};
 pub use client::reopen::{Patience, Reopening, reopen};
 pub use client::{
     Client, ConnectError, DetachedDaemon, Inbound, Launcher, Receiving, SOCKET_FILE, Seated,
-    Sending, shutdown_daemon,
+    Sending, hello_if_running, shutdown_daemon, start_daemon, stop_daemon,
 };
 pub use follow::{
     Answer, Follow, Gap, PromptCalls, REASON_GRACE, Replicas, RootLoop, Subagent, UserKey, Waiting,

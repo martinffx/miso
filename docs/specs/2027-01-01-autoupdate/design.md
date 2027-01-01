@@ -41,7 +41,7 @@ All are *must*.
   - A source build never checks or updates, and `miso update` says why.
 - **US-7 Scripts and editors carry on.** As a user of `miso -p` or `miso acp`, I want my run to survive a Daemon restart.
   - When the Daemon goes away, they reconnect, retrying for up to 60 seconds, and continue.
-  - They fail only if the Daemon does not come back or no longer supports their version.
+  - They fail only if the Daemon does not come back or no longer supports their version, or the user stopped it with `miso stop`: then `-p` fails, and an editor thread waits for the next prompt.
 
 ## Constraints
 
@@ -79,7 +79,7 @@ All are *must*.
 - **Source builds look old.** `main` keeps a committed version (now `0.2.0`) that rises only with `MIN_SUPPORTED` (ADR-0006), so comparing versions alone would replace a developer's own build. The commit in the build id does not help: release builds have one too.
 - **The executable's own path.** `DetachedDaemon` calls `current_exe()` when it launches. On Linux that can read `miso (deleted)` once the file has been replaced.
 - **Exec is new to Miso.** Nothing replaces its own process today.
-- **An idle exit is not a restart.** The Daemon leaves by itself only with no connections and no live roots, so that check never passes with a TUI attached.
+- **A Deliberate Stop is not a restart.** `miso stop` tells every Client, and none starts a Daemon again until the user sends something. An update must stop as a plain `shutdown` does, without that notice. The Daemon no longer exits when idle, so it has no tick of its own to reuse.
 - **`miso -p` fails on any disconnect** (`crates/daemon/print/src/run.rs`). Its answer is printed only at the end, so a reconnect has no partial output to repair.
 - **An editor thread with no turns cannot be reopened** after a restart, because it has no log (`crates/daemon/acp/src/thread/recover.rs`).
 - **A drop plus a raised `MIN_SUPPORTED`** gives the old TUI `ClientTooOld` on reconnect. It must relaunch then, not quit.
@@ -127,25 +127,25 @@ Business logic is the state's transitions and `is_running_command`, both pure. U
 - **Newer only.** A release counts only if its version is higher than the running build's and than one already installed.
 - **Install.** Take the lock. Download the archive and checksum of that exact version. Check the SHA-256. Unpack only the `miso` entry, with a size limit, into a temporary file beside the installed binary. Make it executable and sync it. Run it with `--version` and require the expected version. Rename it into place.
 - **What blocks a restart.** A tool call that is running or under automated review, a `!` command, or a prompt that is still being accepted, in any root or Subagent. Waiting approvals, questions, plan reviews and streaming answers do not.
-- **When.** Once a release is installed, the Daemon looks on its existing one-second tick and restarts at the first tick with nothing blocking. A command that starts between the look and the stop is treated as in any restart. The setting decides only whether to install: an installed release is always moved onto.
+- **When.** Once a release is installed, the Daemon looks once a second, on a timer of the Self-Update task, and restarts the first time nothing blocks. A `miso stop` meanwhile wins: the Daemon exits without an exec, and the next one to start is the new build. A command that starts between the look and the stop is treated as in any restart. The setting decides only whether to install: an installed release is always moved onto.
 - **Replaced by something else.** Each `check`, and the daily check, first runs the Daemon's own binary on disk with `--version`. If it is a newer release, for example after the install script ran, it counts as installed and nothing is downloaded. Under the install lock the same look leaves an equal or newer binary alone.
-- **Daemon restart.** It stops exactly as for `shutdown`: saving ends and process groups are killed. Then it execs the installed binary as `miso daemon`. Exec closes the instance lock, and the new Daemon takes it. If exec fails, the process exits and the next Client starts a Daemon, as today.
-- **TUI relaunch.** When its connection has dropped and the Daemon it reaches is another build (version or commit), or refuses it as too old, the TUI relaunches. It does so at most once per Daemon build, so two installs on one machine cannot loop; after that, today's notice or error applies. `/restart` needs no rule of its own, and it also picks up a rebuilt source build. The relaunch waits while a question, approval or plan review is shown, because text typed there is not a draft. A TUI refused as too old does not wait and loses that text; if its binary on disk is still the same version, it does not relaunch, and today's error applies.
-- **Mode.** A reloaded Session opens in the configured Mode, so a TUI or editor sets the Mode it was showing after it reconnects or relaunches, and the Model too if the Session has no turns. `--resume` still uses the configured Mode.
+- **Daemon restart.** It stops exactly as for a plain `shutdown`, with no notice to Clients: saving ends and process groups are killed. Then it execs the installed binary as `miso daemon`. Exec closes the instance lock, and the new Daemon takes it. If exec fails, the process exits and the next Client starts a Daemon, as today.
+- **TUI relaunch.** When its connection has dropped and the Daemon it reaches is another build (version or commit), or refuses it as too old, the TUI relaunches. The same holds when a prompt wakes a Daemon the user stopped. It does so at most once per Daemon build, so two installs on one machine cannot loop; after that, today's notice or error applies. `/restart` needs no rule of its own, and it also picks up a rebuilt source build. The relaunch waits while a question, approval or plan review is shown, because text typed there is not a draft. It also waits while a prompt is not answered, and while the Daemon is stopped, because a relaunch would start it. A TUI refused as too old does not wait and loses that text; if its binary on disk is still the same version, it does not relaunch, and today's error applies. One refused when it woke the Daemon stays stopped, and a later prompt tries again.
+- **Mode.** A reloaded Session opens in the configured Mode, so a TUI or editor sets the Mode it was showing after it reconnects, wakes a stopped Daemon or relaunches, and the Model too if the Session has no turns. `--resume` still uses the configured Mode.
 - **Handover.** Input stops being read and keys already read are applied. The handover file is written, the terminal is suspended and the TUI execs its recorded path. If the file cannot be written, it does not relaunch. If exec fails, it takes the terminal back, deletes the file and shows the reason. The new process deletes the file only once the drafts are in the Composer. If it cannot start, it keeps the file and prints the error and `<miso> --relaunched <path>`, naming the binary as it was run.
 - **First answer wins.** With several TUIs open, the first answer to the prompt decides, and the others close theirs.
-- **Reconnecting `-p` and `acp`.** They retry for 60 seconds, starting a Daemon if none is listening, and resume the same Session. They never send a prompt again. If the new Snapshot does not show the prompt, `-p` fails and says that it may still run. `-p` with an in-process Server has nothing to reconnect to. Ctrl-C still ends the wait.
+- **Reconnecting `-p` and `acp`.** They retry for 60 seconds, starting a Daemon if none is listening, and resume the same Session. They never send a prompt again. If the new Snapshot does not show the prompt, `-p` fails and says that it may still run. `-p` with an in-process Server has nothing to reconnect to. Ctrl-C still ends the wait. After `miso stop`, `-p` does not reconnect: it fails, and says if the prompt may still run.
 - **Empty Sessions.** An editor thread with no turns is reopened as an empty Session under its old id.
 
 ### Existing modules that grow
 
 | Module | Lines | Gains |
 |---|---|---|
-| `crates/daemon/server/src/process.rs` | 310 | The Self-Update task and a stop that replaces the process |
-| `crates/daemon/server/src/sessions.rs` | 961 | One method: is any Session running a command |
-| `crates/daemon/server/src/server.rs` | 574 | The `update` call and the status notification |
+| `crates/daemon/server/src/process.rs` | 306 | The Self-Update task and a stop that replaces the process |
+| `crates/daemon/server/src/sessions.rs` | 985 | One method: is any Session running a command |
+| `crates/daemon/server/src/server.rs` | 650 | The `update` call and the status notification |
 | `crates/core/src/config.rs` | 974 | One field; the type has its own file |
-| `crates/ui/store/src/agent/remote.rs` | 810 | The Self-Update state, and reporting another build after a reconnect |
+| `crates/ui/store/src/agent/remote.rs` | 810 | The Self-Update state, and reporting another build after a reconnect or a wake |
 | `crates/ui/store/src/composer.rs` | | Export and import of drafts and history |
 | `crates/daemon/print/src/run.rs` | 422 | Reconnecting, in a submodule |
 | `crates/daemon/acp/src/thread/recover.rs` | 225 | The 60-second wait, and reopening an empty thread |
@@ -189,7 +189,7 @@ It has a `/config` row and no environment variable.
 | Result | Output | Exit code |
 |---|---|---|
 | Updated | `Updated miso 0.2.0 to 0.3.0`, and `The daemon switches when no command is running` if one runs | 0 |
-| Updated, but the running Daemon predates `update` | The same first line, and `Run /restart in miso to switch` | 0 |
+| Updated, but the running Daemon predates `update` | The same first line, and `Run miso restart to switch` | 0 |
 | Already current | `miso 0.3.0 is the latest version` | 0 |
 | Source build | `This miso was built from source; update it the way you built it` | 1 |
 | Unwritable folder, offline or bad checksum | The reason, and the installer command where that would help | 1 |

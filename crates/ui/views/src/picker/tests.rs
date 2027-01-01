@@ -1,11 +1,13 @@
 use super::*;
-use crate::StartupSelectionMetadata;
+use crate::{PickStores, StartupSelectionMetadata};
 use miso_core::config::{ModelNames, ProviderTable};
 use miso_core::definitions::AgentCatalog;
+use miso_core::frecency::Picks;
 use miso_core::protocol::Action;
 use miso_ui_store::agent::awaiting;
 use miso_ui_store::ui::{PickerKey, PickerRequest, UiAction, picker_open};
 use std::collections::BTreeMap;
+use std::path::Path;
 use tuirealm::event::Event;
 
 /// The provider table and model names the Picker tests list models from.
@@ -81,6 +83,14 @@ fn fixture_over(agent: AgentStore, sent: miso_ui_store::test_support::ActionRece
     }
 }
 
+/// The Picks remembered in `dir`.
+fn picks_in(dir: &Path) -> PickStores {
+    PickStores {
+        commands: Picks::at(dir.join("command-picks.json")),
+        files: Picks::at(dir.join("file-picks.json")),
+    }
+}
+
 impl Fixture {
     /// The same Picker, its Modal catalogs starting from `startup`.
     fn with_startup(mut self, startup: StartupSelectionMetadata) -> Self {
@@ -93,6 +103,16 @@ impl Fixture {
             startup,
         );
         self
+    }
+
+    /// A `/reload` that keeps the Skills, after which Picks are remembered in `dir`.
+    fn reloads_with_picks_in(&mut self, dir: &Path) {
+        let skills = self.picker.skills.clone();
+        let startup = StartupSelectionMetadata {
+            picks: Some(picks_in(dir)),
+            ..StartupSelectionMetadata::default()
+        };
+        self.picker.reload(skills, startup, Arc::default());
     }
 
     /// The Provider Table and model names the picker and `/config` list models from.
@@ -186,6 +206,13 @@ impl Fixture {
 }
 
 mod commands;
+mod file_preview;
+mod file_tab;
 mod files;
+mod highlight;
 mod modal;
 mod models;
+mod picks;
+mod ranking;
+mod space;
+mod tab;

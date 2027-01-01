@@ -322,6 +322,16 @@ pub(crate) struct Conn {
 
 pub(crate) type Response = Result<Value, Value>;
 
+/// What a read of the socket found.
+pub(crate) enum Arrival {
+    /// One message.
+    Message(Value),
+    /// The Daemon closed the connection.
+    Closed,
+    /// Nothing came within the time given.
+    Quiet,
+}
+
 impl Conn {
     pub(crate) fn connect(socket: &Path) -> io::Result<Self> {
         let writer = UnixStream::connect(socket)?;
@@ -471,6 +481,63 @@ impl Conn {
             .call("request", json!({ "session_id": id, "action": action }))
             .expect("request");
         result["Reply"].clone()
+    }
+
+    /// Asks the Daemon to stop deliberately and reads its answer: how many live roots have work
+    /// that loading them would carry on.
+    pub(crate) fn stop_deliberately(&mut self) -> usize {
+        let answer = self
+            .call("shutdown", json!({ "deliberate": true }))
+            .expect("a deliberate stop is answered");
+        answer["Stopping"]["unfinished"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("a deliberate stop is answered with a count, got {answer}"))
+            as usize
+    }
+
+    /// The next message, or `Closed` when the Daemon has closed the connection, or `Quiet` when
+    /// `timeout` passed with nothing.
+    pub(crate) fn next_within(&mut self, timeout: Duration) -> Arrival {
+        self.set_read_timeout(timeout);
+        let mut line = String::new();
+        let read = self.reader.read_line(&mut line);
+        self.set_read_timeout(WAIT);
+        match read {
+            Ok(0) => Arrival::Closed,
+            Ok(_) => Arrival::Message(serde_json::from_str(&line).expect("the daemon sends JSON")),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Arrival::Quiet
+            }
+            // A connection the Daemon ended that this platform reports as an error on read.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                Arrival::Closed
+            }
+            Err(error) => panic!("read from the daemon: {error}"),
+        }
+    }
+
+    /// Whether the Daemon has closed the connection within `quiet`, reading whatever it sends
+    /// first: the notice of a deliberate stop arrives before the close.
+    pub(crate) fn closed_within(&mut self, quiet: Duration) -> bool {
+        let deadline = Instant::now() + quiet;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.next_within(left) {
+                Arrival::Message(_) => {}
+                Arrival::Closed => return true,
+                Arrival::Quiet => return false,
+            }
+        }
     }
 
     pub(crate) fn submit(&mut self, id: Uuid, text: &str) -> Value {

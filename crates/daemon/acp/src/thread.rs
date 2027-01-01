@@ -36,6 +36,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
 
@@ -64,6 +65,39 @@ use miso_core::workspace::WorkspaceResolver;
 
 /// Why a thread that the editor opened again has ended.
 const REPLACED: &str = "this session was opened again";
+/// What the editor is told of a request the Daemon stopped answering: the Daemon said it is
+/// stopping (`miso stop`), so the thread waits for the editor's next prompt.
+const DAEMON_STOPPED: &str = "the daemon stopped";
+/// What the editor is told of a call that needs a Daemon to be running when the last one it had
+/// said it is stopping: only a prompt or opening a Session starts one again.
+pub(super) const STOPPED_HINT: &str = "the daemon stopped; send a prompt to start it again";
+
+/// Whether a Daemon this editor connection's threads follow said it is stopping (`miso stop`),
+/// as the last thing this process heard of a Daemon.
+///
+/// A thread's notice sets it; a thread that wakes or a Session that opens ends it, because a
+/// Daemon is running again. While it is held, a call the editor makes for a list only asks a
+/// Daemon that is already running: refreshing a list is not the user asking for one to be
+/// started.
+#[derive(Clone, Default)]
+pub(super) struct Stopped(Arc<AtomicBool>);
+
+impl Stopped {
+    /// A thread heard the Daemon say it is stopping.
+    pub(super) fn heard(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// A Daemon answered this process again: a thread woke, or a Session opened.
+    pub(super) fn ended(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    /// Whether the last word of the Daemon was that it is stopping.
+    pub(super) fn held(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 mod children;
 mod editor;
@@ -221,7 +255,9 @@ impl Thread {
     }
 
     /// `session/set_config_option`: the owner answers `responder` when the Daemon has. A change
-    /// that names no option or a value the option cannot take is refused here.
+    /// that names no option or a value the option cannot take is refused here. A thread whose
+    /// Daemon is stopped refuses it in the owner, which reaches it before any prompt sent after
+    /// the notice: one sent before it woke the thread, and finds the Daemon stopped.
     pub(super) fn set_option(
         &self,
         option: &SessionConfigId,
@@ -244,7 +280,8 @@ impl Thread {
         responder.respond_with_error(internal(reason))
     }
 
-    /// `session/cancel`, a notification: nobody is told if there is nothing to stop.
+    /// `session/cancel`, a notification: nobody is told if there is nothing to stop. A thread
+    /// whose Daemon is stopped has nothing to stop, and its owner sends nothing for it.
     pub(super) fn cancel(&self) {
         if let Some(reason) = self.failure() {
             tracing::info!(reason, "cancel for a thread that has ended");
@@ -290,6 +327,8 @@ pub(super) struct Owner {
     /// The editor's open `session/prompt` calls, by the request that submitted each.
     answers: HashMap<RequestId, Responder<PromptResponse>>,
     failure: Arc<OnceLock<String>>,
+    /// What this editor connection's threads last heard of the Daemon: that it is stopping.
+    stopped: Stopped,
 }
 
 impl Owner {
@@ -311,7 +350,11 @@ impl Owner {
             children,
             notice,
         } = editor;
-        let Link { client, reach } = link;
+        let Link {
+            client,
+            reach,
+            stopped,
+        } = link;
         let (sending, receiving) = client.split();
         let (feed, inputs) = mpsc::unbounded_channel();
         read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
@@ -339,6 +382,7 @@ impl Owner {
             feed: feed.downgrade(),
             answers: HashMap::new(),
             failure: failure.clone(),
+            stopped,
         };
         let thread = Thread {
             workspace: Arc::new(workspace),
@@ -466,6 +510,11 @@ impl Owner {
             }) => {
                 self.recovery_refused(id, &error)?;
                 self.refused(id, error.to_string());
+            }
+            Inbound::Message(ServerMessage::DaemonStopped) => {
+                tracing::info!(session = %self.id, "the daemon is stopping");
+                self.stopped(DAEMON_STOPPED);
+                return Ok(());
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
@@ -615,17 +664,7 @@ impl Owner {
         while let Ok(input) = self.inputs.try_recv() {
             unsent.push(input);
         }
-        for input in unsent {
-            match input {
-                Input::Prompt { responder, .. } => {
-                    let _ = responder.respond_with_error(internal(reason));
-                }
-                Input::Change { responder, .. } => {
-                    let _ = responder.respond_with_error(internal(reason));
-                }
-                _ => {}
-            }
-        }
+        fail_inputs(unsent, reason);
     }
 
     /// The id of the Session this thread follows.
@@ -662,6 +701,21 @@ impl Owner {
                 .map_err(|_| Stop::Quiet)?;
         }
         Ok(())
+    }
+}
+
+/// Ends the prompts and changes of an option among `inputs`, which were never sent, with `reason`.
+fn fail_inputs(inputs: Vec<Input>, reason: &str) {
+    for input in inputs {
+        match input {
+            Input::Prompt { responder, .. } => {
+                let _ = responder.respond_with_error(internal(reason));
+            }
+            Input::Change { responder, .. } => {
+                let _ = responder.respond_with_error(internal(reason));
+            }
+            _ => {}
+        }
     }
 }
 

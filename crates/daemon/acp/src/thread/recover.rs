@@ -15,6 +15,12 @@
 //! accepted, and only into the Mode and Model the editor showed or picked. Otherwise it ends
 //! unsent, up to the next held pick of the same one, which then decides what follows it. A Stop
 //! gives up what was waited for: a prompt sent after it runs in what the thread then has.
+//!
+//! A Daemon the user stopped (`miso stop`) is not connected to again by itself. Its notice ends
+//! everything the thread was running and all it held, and leaves it away until the editor's next
+//! prompt, which wakes it: that prompt is held over a connect like the one after a drop, with the
+//! same restores. A wake that fails ends what was held and leaves the thread as it was, so that a
+//! later prompt tries again.
 
 use std::collections::HashMap;
 use std::io;
@@ -26,14 +32,14 @@ use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{PromptResponse, StopReason};
 use tokio::sync::mpsc;
 
-use super::options::Read;
-use super::{Input, Owner, Stop};
+use super::{Input, Owner, STOPPED_HINT, Stop, Stopped, fail_inputs};
 use crate::error::internal;
 use miso_client::{
-    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
+    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
+    Snapshot,
 };
 use miso_client::{
-    Client as Daemon, ConnectError, Patience, Receiving, Reopening, RpcError, Seated,
+    Client as Daemon, ConnectError, Inbound, Patience, Receiving, Reopening, RpcError, Seated,
 };
 use miso_client::{Gap, RootLoop, ShownSettings, Target};
 use miso_core::config::ModelId;
@@ -64,22 +70,27 @@ pub(crate) struct Reach {
     pub(crate) open: OpenParams,
 }
 
-/// A Daemon connection, and how to make another.
+/// A Daemon connection, and how to make another, and what this editor connection's threads last
+/// heard of the Daemon: that it is stopping.
 pub(crate) struct Link {
     pub(crate) client: Daemon,
     pub(crate) reach: Reach,
+    pub(crate) stopped: Stopped,
 }
 
-/// A thread that is not yet back after its connection dropped, and what the editor asked
-/// meanwhile, which is dealt with in order once it is.
+/// A thread that is not yet back after its connection dropped or the user stopped the Daemon, and
+/// what the editor asked meanwhile, which is dealt with in order once it is.
 pub(super) struct Away {
     awaiting: Awaiting,
     held: Vec<Input>,
 }
 
 enum Awaiting {
-    /// The wait for the Daemon; dropping it gives the wait up.
-    Daemon { _reopening: Reopening },
+    /// The editor's next prompt: the user stopped the Daemon, and nothing else starts it again.
+    Editor,
+    /// The wait for the Daemon; dropping it gives the wait up. `woken` when a prompt asked for it
+    /// after a stop.
+    Daemon { _reopening: Reopening, woken: bool },
     /// The replies to what restores the Mode and the Model. A prompt must not overtake them: it
     /// would run in the wrong Mode, and a switch of provider refuses it.
     Restore,
@@ -248,9 +259,14 @@ impl Owner {
         self.recovery = Recovery::Following;
         self.requests.forget_answered();
         self.restore.remember(self.follow.replicas().root());
-        if matches!(self.providers, Read::Asked(_)) {
-            self.providers = Read::Wanted;
-        }
+        self.read_providers_again();
+        let held = self.take_held();
+        self.connect_again(false, held)
+    }
+
+    /// Starts the wait for the Daemon, holding `held`. `woken` says the editor's prompt asked for
+    /// it, after a stop, and not a drop.
+    fn connect_again(&mut self, woken: bool, held: Vec<Input>) -> Result<(), Stop> {
         let feed = self.feed.clone();
         let reopening = miso_client::reopen(
             self.reach.target.clone(),
@@ -264,13 +280,46 @@ impl Owner {
             },
         )
         .map_err(|error| Failure::Reconnect(error.to_string()))?;
-        let held = self.away.take().map(|away| away.held).unwrap_or_default();
         self.away = Some(Away {
             awaiting: Awaiting::Daemon {
                 _reopening: reopening,
+                woken,
             },
             held,
         });
+        Ok(())
+    }
+
+    /// The Daemon said it is stopping (`miso stop`): the thread stays disconnected until the
+    /// editor sends its next prompt. All it was running or held ends with `reason`, and every
+    /// request the editor was asked is withdrawn.
+    pub(super) fn stopped(&mut self, reason: &str) {
+        self.stopped.heard();
+        self.recovery = Recovery::Following;
+        self.restore.remember(self.follow.replicas().root());
+        self.fail_running(reason);
+        fail_inputs(self.take_held(), reason);
+        self.requests.withdraw_all();
+        self.read_providers_again();
+        self.stay_stopped();
+    }
+
+    fn stay_stopped(&mut self) {
+        self.away = Some(Away {
+            awaiting: Awaiting::Editor,
+            held: Vec::new(),
+        });
+    }
+
+    /// What the editor asks of a thread whose Daemon the user stopped. Only a prompt wakes it.
+    fn while_stopped(&mut self, input: Input) -> Result<(), Stop> {
+        match input {
+            Input::Prompt { .. } => return self.connect_again(true, vec![input]),
+            Input::Change { responder, .. } => {
+                let _ = responder.respond_with_error(internal(STOPPED_HINT));
+            }
+            _ => tracing::info!(session = %self.id, "nothing to do while the daemon is stopped"),
+        }
         Ok(())
     }
 
@@ -278,14 +327,23 @@ impl Owner {
     /// it, unless the Snapshot has no item of it or the root it loaded will not answer it
     /// (`RootLoop`). This Client sends no prompt again.
     pub(super) fn reopened(&mut self, outcome: Result<Seated, ConnectError>) -> Result<(), Stop> {
-        let seated = outcome.map_err(|error| {
-            if matches!(error, ConnectError::EmptyUnsupported) {
-                tracing::warn!(%error, session = %self.id, "cannot reopen an empty session");
-                Failure::NoTurns
-            } else {
-                Failure::Reconnect(error.to_string())
+        let seated = match outcome {
+            Ok(seated) => seated,
+            Err(error) => {
+                tracing::warn!(%error, session = %self.id, "could not connect to the daemon again");
+                let failure = match error {
+                    ConnectError::EmptyUnsupported => Failure::NoTurns,
+                    error => Failure::Reconnect(error.to_string()),
+                };
+                if !matches!(self.awaiting(), Some(Awaiting::Daemon { woken: true, .. })) {
+                    return Err(failure.into());
+                }
+                fail_inputs(self.take_held(), &failure.to_string());
+                self.stay_stopped();
+                return Ok(());
             }
-        })?;
+        };
+        self.stopped.ended();
         let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
         self.workspace_root = seated.opened.origin.workspace_root().to_path_buf();
         let (sending, receiving) = seated.client.split();
@@ -483,6 +541,9 @@ impl Owner {
     /// still have; once it is back the Cancel goes at once and the wait for a reply is over,
     /// which is also the way out of one that is never answered.
     pub(super) fn hold(&mut self, input: Input) -> Result<(), Stop> {
+        if matches!(self.awaiting(), Some(Awaiting::Editor)) {
+            return self.while_stopped(input);
+        }
         let back = !matches!(self.awaiting(), Some(Awaiting::Daemon { .. }));
         let Some(away) = &mut self.away else {
             return Ok(());
@@ -542,7 +603,9 @@ fn cancelled(responder: Responder<PromptResponse>) -> Result<(), Stop> {
 }
 
 /// Feeds what the Daemon sends to `feed` from a thread of its own. It ends with the connection,
-/// or when the owner is gone.
+/// or when the owner is gone. The notice that the Daemon is stopping is the last thing it
+/// forwards: the connection is closing, and what it ended with must not reach the owner as a
+/// disconnect after the owner has followed another connection.
 pub(super) fn read_daemon(
     mut receiving: Receiving,
     feed: mpsc::UnboundedSender<Input>,
@@ -551,7 +614,8 @@ pub(super) fn read_daemon(
         .name("miso-acp-reader".into())
         .spawn(move || {
             while let Some(inbound) = receiving.recv() {
-                if feed.send(Input::Daemon(inbound)).is_err() {
+                let stopped = matches!(&inbound, Inbound::Message(ServerMessage::DaemonStopped));
+                if feed.send(Input::Daemon(inbound)).is_err() || stopped {
                     break;
                 }
             }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::protocol::{
-    Incoming, MIN_SUPPORTED, OpenParams, OpenStart, TEST_BUILD_ID, test_build_id,
+    Incoming, MIN_SUPPORTED, OpenParams, OpenStart, ShutdownParams, TEST_BUILD_ID, test_build_id,
 };
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const SOON: Duration = Duration::from_secs(5);
 
 /// What a Daemon calls itself and the oldest it supports.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Build {
     version: &'static str,
     min_supported: &'static str,
@@ -543,4 +543,318 @@ fn this_build_below_the_daemons_minimum_fails_the_open() {
         .expect("an unsupported daemon is an error");
 
     assert!(matches!(error, ConnectError::ClientTooOld), "{error}");
+}
+
+/// A Daemon of `build` on a fresh socket that greets its one Client, answers the next call with
+/// `result`, and then leaves it to `then` (which drops the connection as it returns). The socket's
+/// directory, a Target that starts nothing, and the calls the Daemon was asked.
+fn answering_daemon(
+    build: Build,
+    result: ServerResult,
+    then: impl FnOnce() + Send + 'static,
+) -> (
+    tempfile::TempDir,
+    Target,
+    thread::JoinHandle<Vec<ClientCall>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let daemon = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        let mut calls = Vec::new();
+        for answer in [
+            ServerResult::Hello(HelloResult {
+                version: build.version.parse().unwrap(),
+                min_supported: build.min_supported.parse().unwrap(),
+            }),
+            result,
+        ] {
+            let mut line = String::new();
+            if lines.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let message = ClientMessage::parse(&line).unwrap();
+            calls.push(message.call);
+            let answer = ServerMessage::ok(message.id, answer);
+            writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        }
+        then();
+        calls
+    });
+    (dir, target_at(socket), daemon)
+}
+
+#[test]
+fn stop_daemon_reports_nothing_running_and_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = target_at(dir.path().join("daemon.sock"));
+
+    let outcome = Client::stop_daemon(&target).unwrap();
+
+    assert_eq!(outcome, StopOutcome::NotRunning);
+    assert!(!target.socket.exists(), "no daemon was started");
+}
+
+#[test]
+fn stop_daemon_asks_for_a_deliberate_stop_and_reports_the_count() {
+    for (unfinished, expected) in [(0usize, 0usize), (3, 3)] {
+        let (_dir, target, daemon) =
+            answering_daemon(NEWER, ServerResult::Stopping { unfinished }, || {});
+
+        let outcome = Client::stop_daemon(&target).unwrap();
+
+        assert_eq!(
+            outcome,
+            StopOutcome::Stopped {
+                unfinished: Some(expected)
+            }
+        );
+        let calls = daemon.join().unwrap();
+        assert!(
+            matches!(
+                calls.as_slice(),
+                [
+                    ClientCall::Hello(_),
+                    ClientCall::Shutdown(ShutdownParams { deliberate: true }),
+                ]
+            ),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn stop_daemon_against_an_older_daemon_reports_no_count() {
+    let (_dir, target, daemon) = answering_daemon(TOO_OLD, ServerResult::Shutdown, || {});
+
+    let outcome = Client::stop_daemon(&target).unwrap();
+
+    assert_eq!(outcome, StopOutcome::Stopped { unfinished: None });
+    assert!(matches!(
+        daemon.join().unwrap().as_slice(),
+        [ClientCall::Hello(_), ClientCall::Shutdown(_)]
+    ));
+}
+
+#[test]
+fn stop_daemon_judges_no_version() {
+    for build in [TOO_OLD, TOO_NEW] {
+        let (_dir, target, _daemon) =
+            answering_daemon(build, ServerResult::Stopping { unfinished: 0 }, || {});
+
+        let outcome = Client::stop_daemon(&target).unwrap();
+
+        assert_eq!(
+            outcome,
+            StopOutcome::Stopped {
+                unfinished: Some(0)
+            },
+            "{build:?}"
+        );
+    }
+}
+
+#[test]
+fn stop_daemon_returns_only_once_the_daemon_has_closed_the_connection() {
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    let (_dir, target, daemon) = answering_daemon(
+        THIS_RELEASE,
+        ServerResult::Stopping { unfinished: 0 },
+        move || {
+            // A Daemon that takes a moment to go after its answer.
+            thread::sleep(Duration::from_millis(200));
+            closed_tx.send(()).unwrap();
+        },
+    );
+
+    Client::stop_daemon(&target).unwrap();
+
+    assert!(
+        closed.try_recv().is_ok(),
+        "the Daemon had gone by the time the stop returned"
+    );
+    daemon.join().unwrap();
+}
+
+#[test]
+fn stop_daemon_gives_up_when_the_daemon_never_closes() {
+    let (release_tx, release) = std::sync::mpsc::channel::<()>();
+    let (_dir, target, daemon) = answering_daemon(
+        THIS_RELEASE,
+        ServerResult::Stopping { unfinished: 0 },
+        move || {
+            let _ = release.recv();
+        },
+    );
+
+    let error = Client::stop_daemon_within(&target, Duration::from_millis(200))
+        .expect_err("the daemon never closed");
+
+    assert!(
+        matches!(&error, ConnectError::Open(reason) if reason.contains("did not stop")),
+        "{error:?}"
+    );
+    release_tx.send(()).unwrap();
+    daemon.join().unwrap();
+}
+
+/// The Daemon sends the notice, then closes: the Client waits for the close, reading past the
+/// notice to find it.
+#[test]
+fn a_notice_before_the_close_does_not_end_the_wait_before_the_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        for answer in [
+            ServerResult::Hello(HelloResult::ours(test_build_id())),
+            ServerResult::Stopping { unfinished: 0 },
+        ] {
+            let mut line = String::new();
+            let _ = lines.read_line(&mut line).unwrap();
+            let id = ClientMessage::parse(&line).unwrap().id;
+            let answer = ServerMessage::ok(id, answer);
+            writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        }
+        // The notice, then a held connection, then the close.
+        let notice = ServerMessage::DaemonStopped;
+        writeln!(stream, "{}", serde_json::to_string(&notice).unwrap()).unwrap();
+        let _ = stream.flush();
+        thread::sleep(Duration::from_millis(50));
+        closed_tx.send(()).unwrap();
+    });
+    let target = Target {
+        socket,
+        launcher: Arc::new(Untouched),
+        patience: SOON,
+        version: test_build_id(),
+    };
+
+    let outcome = Client::stop_daemon(&target).unwrap();
+
+    assert_eq!(
+        outcome,
+        StopOutcome::Stopped {
+            unfinished: Some(0)
+        }
+    );
+    assert!(closed.try_recv().is_ok(), "the connection had closed");
+}
+
+#[test]
+fn hello_if_running_answers_none_when_no_daemon_is_listening() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = target_at(dir.path().join("daemon.sock"));
+
+    let greeted = Client::hello_if_running(&target).unwrap();
+
+    assert_eq!(greeted, None);
+    assert!(!target.socket.exists(), "no daemon was started");
+}
+
+/// A Daemon that holds the Instance Lock and is still starting has bound no socket yet: it counts
+/// as not running, because nothing answers there.
+#[test]
+fn hello_if_running_answers_none_for_a_daemon_that_holds_the_lock_but_has_no_socket_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("daemon.lock");
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap();
+    let target = target_at(dir.path().join("daemon.sock"));
+
+    let greeted = Client::hello_if_running(&target).unwrap();
+
+    assert_eq!(greeted, None);
+}
+
+#[test]
+fn hello_if_running_greets_a_daemon_of_any_version() {
+    for build in [THIS_RELEASE, TOO_OLD, TOO_NEW] {
+        let (_dir, target) = daemon_of(build);
+
+        let greeted = Client::hello_if_running(&target)
+            .unwrap()
+            .expect("a daemon");
+
+        assert_eq!(greeted.version, build.version.parse().unwrap());
+    }
+}
+
+#[test]
+fn hello_if_running_answers_none_when_a_daemon_closes_during_hello_and_is_then_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let path = socket.clone();
+    thread::spawn(move || {
+        drop(listener.accept());
+        drop(listener);
+        std::fs::remove_file(path).unwrap();
+    });
+
+    let greeted = Client::hello_if_running(&target_at(socket)).unwrap();
+
+    assert_eq!(greeted, None);
+}
+
+/// "Starts the Daemon" by binding the socket and serving `build` on it, counting the launches.
+struct Launches {
+    socket: PathBuf,
+    build: Build,
+    launches: Arc<AtomicUsize>,
+}
+
+impl Launcher for Launches {
+    fn launch(&self) -> io::Result<()> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        serve(UnixListener::bind(&self.socket)?, self.build);
+        Ok(())
+    }
+}
+
+#[test]
+fn start_daemon_launches_one_when_none_is_listening() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let launches = Arc::new(AtomicUsize::new(0));
+    let target = Target {
+        socket: socket.clone(),
+        launcher: Arc::new(Launches {
+            socket,
+            build: THIS_RELEASE,
+            launches: launches.clone(),
+        }),
+        patience: SOON,
+        version: test_build_id(),
+    };
+
+    let (started, greeted) = Client::start_daemon(&target).unwrap();
+
+    assert_eq!(started, Started::Launched);
+    assert_eq!(greeted.version, THIS_RELEASE.version.parse().unwrap());
+    assert_eq!(launches.load(Ordering::SeqCst), 1, "launched once");
+}
+
+#[test]
+fn start_daemon_leaves_a_running_daemon_alone_and_judges_no_version() {
+    for build in [THIS_RELEASE, TOO_OLD, TOO_NEW] {
+        let (_dir, target) = daemon_of(build);
+
+        let (started, greeted) = Client::start_daemon(&target).unwrap();
+
+        assert_eq!(started, Started::AlreadyRunning, "{build:?}");
+        assert_eq!(greeted.version, build.version.parse().unwrap());
+    }
 }

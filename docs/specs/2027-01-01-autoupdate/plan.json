@@ -474,7 +474,7 @@
             "Asked and PlanReview calls have status Running in crates/core/src/types/tool_lifecycle.rs",
             "The running ! predicate in recover_running_user_shell_calls"
           ],
-          "description": "Session::is_running_command answers for one Session: a call that is running or under automated review, a ! command, or a prompt still being accepted. Questions and plan reviews are stored as Running, so exclude them by name. Waiting approvals and streaming answers do not count. The registry asks every root and child feed.",
+          "description": "Session::is_running_command answers for one Session: a call that is running or under automated review, a ! command, or a prompt still being accepted. Questions and plan reviews are stored as Running, so exclude them by name. Waiting approvals and streaming answers do not count. The registry asks every root and child feed. The registry takes the feeds as unfinished_sessions does (sessions.rs); the code goes in sessions/running.rs, because sessions.rs has about 15 lines left before the limit.",
           "files": {
             "reuse": [
               "crates/core/src/types/tool_lifecycle.rs"
@@ -591,7 +591,7 @@
             "design.md: Self-Update state, Check, Replaced by something else, Data Model for update.json",
             "The 24-hour pattern in crates/core/src/model_catalog/fetch.rs"
           ],
-          "description": "Pure transitions between Current, Available, Installing, Installed and Failed, driven by the Daemon's existing tick, plus update.json. Every check probes the Daemon's own binary before asking GitHub, so a rerun of the install script is noticed. off stops daily checks but not a requested one. A skipped version is announced as Current, but a requested check still offers it. A source build never checks.",
+          "description": "Pure transitions between Current, Available, Installing, Installed and Failed, driven by a timer, plus update.json. Every check probes the Daemon's own binary before asking GitHub, so a rerun of the install script is noticed. off stops daily checks but not a requested one. A skipped version is announced as Current, but a requested check still offers it. A source build never checks. The Daemon has no tick to reuse since the idle exit was removed, so the Self-Update task has its own timer.",
           "files": {
             "reuse": [
               "crates/core/src/fs_private.rs",
@@ -641,7 +641,7 @@
             "design.md: Protocol",
             "Serving and its stages in crates/daemon/server/src/server.rs"
           ],
-          "description": "Add the update call with check, install or skip{version}, and the update/status notification, sent after the connection's first attach is answered and on each change. A failed check and a source build answer with an error. These are additions and do not raise MIN_SUPPORTED. -p and acp ignore the status.",
+          "description": "Add the update call with check, install or skip{version}, and the update/status notification, sent after the connection's first attach is answered and on each change. A failed check and a source build answer with an error. These are additions and do not raise MIN_SUPPORTED. -p and acp ignore the status. daemon/stopped is already a notification without params: add a variant beside it with params, its arm in stand_in (server.rs), and a select branch after the biased one that sends the stop notice, so that a stop is never held up. The explicit arms in -p and acp sit beside their DaemonStopped arms.",
           "files": {
             "reuse": [],
             "create": [
@@ -697,7 +697,7 @@
             "Stop and cut_off in crates/daemon/server/src/process.rs",
             "run_daemon in src/main.rs"
           ],
-          "description": "Once a release is installed and no command is running, stop as shutdown does, flush the logs and exec the installed binary as miso daemon. Look on the existing tick. If exec fails, exit; the next Client starts a Daemon. A Client's Daemon may take the lock in the gap: one serves and the other exits.",
+          "description": "Once a release is installed and no command is running, stop as shutdown does, flush the logs and exec the installed binary as miso daemon. Look once a second on that timer. If exec fails, exit; the next Client starts a Daemon. A Client's Daemon may take the lock in the gap: one serves and the other exits. Stop as ShutdownKind::Restart does, never stop_deliberately, so that Clients connect again. A miso stop that arrives while an update waits wins: no exec, and the next start runs the new build; cover it with a test.",
           "files": {
             "reuse": [
               "crates/daemon/server/src/sessions/running.rs",
@@ -747,7 +747,7 @@
           "inputs": [
             "design.md: Notices"
           ],
-          "description": "Show the four notices from the status. A failure shows once per version. /update sends check and reports up to date, the reason for a failure, or that this is a source build.",
+          "description": "Show the four notices from the status. A failure shows once per version. /update sends check and reports up to date, the reason for a failure, or that this is a source build. /update needs the Daemon, so it is refused like /reload while the Daemon is stopped and does not wake it (needs_the_daemon in submit.rs). Forget the status on a stop.",
           "files": {
             "reuse": [],
             "create": [],
@@ -792,7 +792,7 @@
             "design.md: US-2 and First answer wins",
             "The Trust Prompt pattern"
           ],
-          "description": "Offer Update, Always update automatically and Skip this version, ranked below every other prompt. Open it from the first status at launch when the setting is ask, or from /update. Esc asks again at the next launch. Always saves update = auto, then sends install. Close it when another TUI answers.",
+          "description": "Offer Update, Always update automatically and Skip this version, ranked below every other prompt. Open it from the first status at launch when the setting is ask, or from /update. Esc asks again at the next launch. Always saves update = auto, then sends install. Close it when another TUI answers. Hide the prompt while the Daemon is stopped, as the other prompts are.",
           "files": {
             "reuse": [
               "crates/ui/views/src/prompt.rs",
@@ -851,7 +851,7 @@
           "inputs": [
             "design.md: Command line"
           ],
-          "description": "Check and install with the release module directly, whatever the setting, then send check to a running Daemon so that it moves on. Print the design's output table. It must work with an invalid miso.toml and with no Daemon, and never starts one.",
+          "description": "Check and install with the release module directly, whatever the setting, then send check to a running Daemon so that it moves on. Print the design's output table. It must work with an invalid miso.toml and with no Daemon, and never starts one. Ask a running Daemon through hello_if_running and never through start_daemon, so that an update after miso stop starts nothing. command_defers_config_errors must list it. The message for a Daemon without update names miso restart.",
           "files": {
             "reuse": [
               "crates/daemon/server/src/update/release.rs"
@@ -925,7 +925,7 @@
           "inputs": [
             "design.md: Documents to amend"
           ],
-          "description": "Amend the documents the design lists, with the rule that a release which changes a config key ships a built-in migration, kept for good, that backs up the file and keeps comments. File a bd issue to build migrations with the next breaking config change.",
+          "description": "Amend the documents the design lists, with the rule that a release which changes a config key ships a built-in migration, kept for good, that backs up the file and keeps comments. File a bd issue to build migrations with the next breaking config change. The idle grace and the Daemon commands are already amended on main.",
           "files": {
             "reuse": [],
             "create": [],

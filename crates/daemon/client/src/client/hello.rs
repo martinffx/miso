@@ -1,19 +1,21 @@
 //! The Client's `hello` and what the versions in it mean (US-4a).
 //!
 //! `hello` carries this build's version and the oldest it supports, and the Daemon answers with
-//! its own and its pid; it never refuses. Only the package version is compared (the commit after
-//! the `+` is for information): a Daemon older than this build's minimum is
+//! its own and the oldest it supports; it never refuses. Only the package version is compared (the
+//! commit after the `+` is for information): a Daemon older than this build's minimum is
 //! `ConnectError::DaemonTooOld`, a build older than the Daemon's minimum is
 //! `ConnectError::ClientTooOld`, and any other different version is `Standing::Other`, which the
-//! caller shows as a notice. The one stop here is `stop_if_too_old`, which the caller asks for;
-//! nothing stops or replaces a Daemon on its own. `shutdown_daemon` greets one without judging
-//! its versions, so it can stop any. A Daemon that closes the
-//! connection before it answers is one that was idling out as we connected, so the connect treats
-//! it as not running and starts over.
+//! caller shows as a notice. The one stop here that needs the versions is `stop_if_too_old`, which
+//! the caller asks for; nothing stops or replaces a Daemon on its own. `shutdown_daemon`,
+//! `stop_daemon` and `hello_if_running` greet a Daemon without judging its versions, so they reach
+//! any. A Daemon that closes the connection before it answers is one that was stopping as we
+//! connected, so the connect treats it as not running and starts over.
 //!
-//! The two ways to open a Session without launching a Daemon live here too, beside the connect
-//! they layer on: on a Daemon already running (`open_session_if_running`, `None` when none is) and
-//! over a given stream (`open_session_on_stream`).
+//! The ways to reach a Daemon without launching one live here too, beside the connect they layer
+//! on: greeting it (`hello_if_running`, `None` when none is), opening a Session on it
+//! (`open_session_if_running`), stopping it (`stop_daemon`), and, over a given stream,
+//! `open_session_on_stream`. `start_daemon` is the other way: it launches one when none is
+//! listening, without opening a Session.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -110,6 +112,36 @@ enum Greeting {
     Answered(HelloResult),
 }
 
+/// What one attempt to greet the Daemon at a socket found.
+enum Found {
+    /// Nothing listens there.
+    None,
+    /// A Daemon was stopping as this Client connected: it closed before it answered. Another may
+    /// have taken its place since.
+    Stopping,
+    Greeted(Client, HelloResult),
+}
+
+/// Whether `start_daemon` launched the Daemon it returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    /// The call started the Daemon.
+    Launched,
+    /// A Daemon was already listening: this call started nothing.
+    AlreadyRunning,
+}
+
+/// What `stop_daemon` found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// Nothing was listening, so nothing was stopped.
+    NotRunning,
+    /// A Daemon was stopped, and this is how many live roots had work that loading them would
+    /// continue. `None` when the Daemon predates the deliberate stop and answered a plain
+    /// `shutdown`, so it did not count.
+    Stopped { unfinished: Option<usize> },
+}
+
 impl Client {
     /// Connects to the Daemon at `target`, starting it when none is running, and greets it. A
     /// Daemon too old for this build, or one this build is too old for, is an error; any other is
@@ -129,40 +161,102 @@ impl Client {
     }
 
     /// As `open_session`, on a Daemon already running: `Ok(None)` when none is, starting nothing.
-    /// One that closes before it answers `hello` was idling out, so this looks again: another may
-    /// have taken its place.
     pub fn open_session_if_running(
         target: &Target,
         open: &OpenParams,
     ) -> Result<Option<Seated>, ConnectError> {
+        let Some((client, daemon)) = Self::connect_hello_if_running(target)? else {
+            return Ok(None);
+        };
+        let standing = Standing::of(&daemon, &target.version)?;
+        Self::seat(client, standing, daemon.version, open, false).map(Some)
+    }
+
+    /// Connects to the Daemon at `target` once, starting nothing and judging no version.
+    fn greet_once(target: &Target) -> Result<Found, ConnectError> {
+        let Some(mut client) = Self::dial(&target.socket)? else {
+            return Ok(Found::None);
+        };
+        match client.greet(&target.version, HELLO_PATIENCE)? {
+            Greeting::Answered(daemon) => Ok(Found::Greeted(client, daemon)),
+            Greeting::Closed => Ok(Found::Stopping),
+        }
+    }
+
+    /// Greets the Daemon at `target` if one is listening, starting nothing and judging no version:
+    /// `Ok(None)` when none is. A Daemon that closes before it answers `hello` was stopping as we
+    /// connected, so this looks again: another may have taken its place.
+    pub(super) fn connect_hello_if_running(
+        target: &Target,
+    ) -> Result<Option<(Self, HelloResult)>, ConnectError> {
         let started = Instant::now();
-        while let Some(mut client) = Self::dial(&target.socket)? {
-            if let Greeting::Answered(daemon) = client.greet(&target.version, HELLO_PATIENCE)? {
-                let standing = Standing::of(&daemon, &target.version)?;
-                return Self::seat(client, standing, daemon.version, open, false).map(Some);
+        loop {
+            match Self::greet_once(target)? {
+                Found::Greeted(client, daemon) => return Ok(Some((client, daemon))),
+                Found::None => return Ok(None),
+                Found::Stopping => {}
             }
             if started.elapsed() >= target.patience {
                 return Err(ConnectError::Hello("the connection closed".into()));
             }
             thread::sleep(super::RETRY_INTERVAL);
         }
-        Ok(None)
     }
 
     /// Stops the Daemon at `target` if it is too old for this build, and starts nothing. Any
     /// other is left running: another Client may have replaced the too-old one since the caller
-    /// met it. `Ok` also when none is running.
+    /// met it. `Ok` also when none is running, and when the one there was stopping as we
+    /// connected.
     pub fn stop_if_too_old(target: &Target) -> Result<(), ConnectError> {
-        let Some(mut client) = Self::dial(&target.socket)? else {
-            return Ok(());
-        };
-        let Greeting::Answered(daemon) = client.greet(&target.version, HELLO_PATIENCE)? else {
+        let Found::Greeted(client, daemon) = Self::greet_once(target)? else {
             return Ok(());
         };
         match Standing::of(&daemon, &target.version) {
             Err(ConnectError::DaemonTooOld) => client.shut_down(),
             _ => Ok(()),
         }
+    }
+
+    /// Greets the Daemon at `target` if one is listening, starting nothing and judging no version:
+    /// `Ok(None)` when nothing answers, which includes a Daemon that still holds the Instance Lock
+    /// and has not bound its socket.
+    pub(super) fn hello_if_running(target: &Target) -> Result<Option<HelloResult>, ConnectError> {
+        let Some((_client, daemon)) = Self::connect_hello_if_running(target)? else {
+            return Ok(None);
+        };
+        Ok(Some(daemon))
+    }
+
+    /// Stops the Daemon at `target` deliberately if it is running, whatever its version, and
+    /// starts nothing: `NotRunning` when none answers. It returns once the Daemon has closed the
+    /// connection, which it does by exiting.
+    pub(super) fn stop_daemon(target: &Target) -> Result<StopOutcome, ConnectError> {
+        Self::stop_daemon_within(target, super::CALL_PATIENCE)
+    }
+
+    /// `stop_daemon`, giving the Daemon `patience` to close.
+    fn stop_daemon_within(
+        target: &Target,
+        patience: Duration,
+    ) -> Result<StopOutcome, ConnectError> {
+        let Some((client, _)) = Self::connect_hello_if_running(target)? else {
+            return Ok(StopOutcome::NotRunning);
+        };
+        client.stop_deliberately(patience)
+    }
+
+    /// Connects to the Daemon at `target` as at startup, launching one through the target's
+    /// launcher when none is listening, and greets it without judging its version. It says
+    /// whether this call launched it.
+    pub(super) fn start_daemon(target: &Target) -> Result<(Started, HelloResult), ConnectError> {
+        let (client, daemon, launched) = Self::connect_hello_with_launch(target)?;
+        drop(client);
+        let started = if launched {
+            Started::Launched
+        } else {
+            Started::AlreadyRunning
+        };
+        Ok((started, daemon))
     }
 
     /// As `open_session`, over `stream`: `version` is this build's and the caller serves the other
@@ -215,6 +309,14 @@ impl Client {
     /// Connects and greets as `connect_greeted` does, handing back the Daemon's `hello` answer
     /// without judging its versions.
     pub(super) fn connect_hello(target: &Target) -> Result<(Self, HelloResult), ConnectError> {
+        let (client, daemon, _) = Self::connect_hello_with_launch(target)?;
+        Ok((client, daemon))
+    }
+
+    /// `connect_hello`, also saying whether this call launched the Daemon.
+    fn connect_hello_with_launch(
+        target: &Target,
+    ) -> Result<(Self, HelloResult, bool), ConnectError> {
         let started = Instant::now();
         // One for every retry, so they start at most one Daemon between them.
         let launcher = LaunchOnce {
@@ -225,7 +327,9 @@ impl Client {
             let patience = target.patience.saturating_sub(started.elapsed());
             let mut client = Self::connect(&target.socket, &launcher, patience)?;
             match client.greet(&target.version, HELLO_PATIENCE)? {
-                Greeting::Answered(daemon) => return Ok((client, daemon)),
+                Greeting::Answered(daemon) => {
+                    return Ok((client, daemon, launcher.launched.get()));
+                }
                 Greeting::Closed if started.elapsed() < target.patience => {
                     thread::sleep(super::RETRY_INTERVAL);
                 }

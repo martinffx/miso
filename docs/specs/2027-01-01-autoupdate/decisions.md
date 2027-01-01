@@ -116,3 +116,45 @@ Decisions made while the plan was carried out without the user. They override `p
 - **A reconnect in the moment between a Mode being logged and shown** (handoff, `restore.rs`): at worst a held prompt ends with an error. It never runs in another Mode.
 - **Filed as issues:** a test of a held prompt over a restart mid-answer on the real binary (R2B-1; a scratch version passed), and splitting `recover.rs` (R2C-4).
 - **Source:** `feat/autoupdate-clients`, review round 2
+
+## Merge of main: a `miso -p` run ends on `miso stop`
+
+- **Answer:** When the user stops the daemon with `miso stop`, a run that uses it fails with exit code 1, says if its prompt may still run, and does not connect again. After a crash, `/restart` or `miso restart` it reconnects as before.
+- **Why:** Main's rule is that nothing starts a stopped daemon until the user sends something. A run has no next prompt, and reconnecting would restart the work the user just stopped.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## Merge of main: a wake is a reconnect
+
+- **Answer:** A prompt that wakes a stopped daemon goes through the same steps as a reconnect: the Mode, and the Model of a Session with no turns, are asked for before the prompt is sent, and a terminal moves to a newer build. An editor thread with no turns wakes under its own id, where main gave it a new one.
+- **Why:** A wake that forgot Plan Mode would let the model change files. Two sets of rules for connecting again would drift.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## Merge of main: one waiting state in an editor thread
+
+- **Answer:** A thread whose daemon the user stopped is a thread that is away and waits for the editor, not for the daemon. Its next prompt starts the same 60-second wait as a drop. If that fails, the prompt ends with the reason and the thread stays stopped. Main's own wake, which blocked the thread while it connected, is removed.
+- **Why:** Stop and a second drop already work in that wait.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## Merge of main: no relaunch while the daemon is stopped
+
+- **Answer:** A terminal that is about to move to a new build waits while the daemon is stopped, and moves once the next prompt has been answered. A terminal that is refused as too old when it wakes the daemon moves if the binary on disk is newer; if not, it stays stopped and keeps the draft.
+- **Why:** The new process connects when it starts, which would start the daemon the user stopped.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## Merge of main: a stop while a client is connecting
+
+- **Answer:** A client that is just then connecting does not hear `miso stop` and may start the daemon again. This is left as on main: `miso stop` notices it and says to quit that miso first.
+- **Why:** It lasts a moment, and the message says what to do.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## Merge of main: one path for starting a daemon
+
+- **Answer:** `miso start`, `miso restart` and `miso auth` also start the daemon from the recorded path of the binary.
+- **Why:** The path the system reports can be wrong once the file has been replaced.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)
+
+## Merge of main: changes to the plan
+
+- **Answer:** The daemon no longer has a one-second tick, so Self-Update gets its own timer. An update stops the daemon without telling clients, as `/restart` does. `miso stop` wins over an update that waits. `/update` and its prompt do nothing while the daemon is stopped. `miso update` names `miso restart`.
+- **Why:** Main removed the idle exit and added the daemon commands.
+- **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160)

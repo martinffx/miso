@@ -213,6 +213,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
 /// Per-run state that only makes sense for a delegated child loop.
 #[derive(Default)]
 pub(super) struct ChildRun {
+    pub(super) progress: super::child_progress::ChildProgress,
     /// The first provider-stream failure observed this run (stream error, an
     /// unterminated stream, or a tool-call-limit overflow). Recorded here
     /// rather than surfaced immediately so it can still lose to a later loop
@@ -227,6 +228,7 @@ pub(super) struct ChildRun {
 impl ChildRun {
     pub(super) fn new(handoff: Option<&ChildHandoff>) -> Self {
         Self {
+            progress: Default::default(),
             provider_failure: None,
             left_open: false,
             start: handoff

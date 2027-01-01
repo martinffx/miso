@@ -354,7 +354,14 @@ impl Daemon {
         format!("miso --resume {}\n", self.session.id())
     }
 
-    fn send(&mut self, message: &ServerMessage) {
+    /// Whether the Client made another connection, to the socket it reconnects by.
+    pub(super) fn was_connected_to_again(&self) -> bool {
+        let listener = &self.socket.as_ref().expect("a socket").listener;
+        listener.set_nonblocking(true).unwrap();
+        listener.accept().is_ok()
+    }
+
+    pub(super) fn send(&mut self, message: &ServerMessage) {
         let mut line = serde_json::to_vec(message).unwrap();
         line.push(b'\n');
         // A run that failed at a takeover has left, and the Daemon goes on without it.

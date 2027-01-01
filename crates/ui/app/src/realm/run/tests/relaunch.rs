@@ -133,6 +133,22 @@ impl Rig {
         self.harness.model.draw();
     }
 
+    fn stop_daemon(&mut self) {
+        let stopped = miso_client::ServerMessage::DaemonStopped;
+        self.wire().arrive(Inbound::Message(stopped));
+        self.harness.model.draw();
+    }
+
+    /// Sends "hi" to a stopped Daemon, which a Daemon built as `daemon` answers the wake of.
+    fn wake_on(&mut self, daemon: &str) {
+        let session = self.harness.model.root().unwrap();
+        let snapshot = Snapshot::of(0, session, Vec::new());
+        self.wire()
+            .wakes_with_version(Ok(snapshot), version(daemon));
+        self.type_draft("hi", 2);
+        self.harness.model.submit_composer("hi".into());
+    }
+
     /// Runs the loop's relaunch step until `done`, or long enough for the binary to have answered.
     fn run_until(&mut self, done: impl Fn(&Self) -> bool) {
         let started = Instant::now();
@@ -296,6 +312,65 @@ fn a_submitted_prompt_not_yet_answered_delays_the_relaunch() {
     assert_eq!(
         rig.execed.borrow()[0].json["composer"]["drafts"],
         serde_json::json!([])
+    );
+}
+
+/// A relaunch connects, which would start the Daemon the user stopped.
+#[test]
+fn a_stop_holds_the_relaunch_until_a_prompt_wakes_the_daemon() {
+    let mut rig = Rig::new("miso 0.3.0");
+    rig.warm();
+    rig.reconnect_to("0.3.0+new");
+    rig.stop_daemon();
+
+    rig.settle();
+    assert_eq!(rig.execs(), 0);
+
+    rig.wake_on("0.3.0+new");
+    accept(&mut rig);
+    rig.relaunch();
+}
+
+#[test]
+fn a_wake_onto_another_build_relaunches_once_the_prompt_is_answered() {
+    let mut rig = Rig::new("miso 0.3.0");
+    rig.warm();
+    rig.stop_daemon();
+
+    rig.wake_on("0.3.0+new");
+    rig.settle();
+    assert_eq!(rig.execs(), 0);
+
+    accept(&mut rig);
+    rig.relaunch();
+    let drafts = &rig.execed.borrow()[0].json["composer"]["drafts"];
+    assert_eq!(drafts, &serde_json::json!([]));
+}
+
+#[test]
+fn a_wake_refused_as_too_old_relaunches_with_the_draft() {
+    let mut rig = Rig::new("miso 0.3.0");
+    rig.stop_daemon();
+    rig.wire().refuses_wake_as_too_old();
+    rig.type_draft("hi", 2);
+
+    rig.harness.model.submit_composer("hi".into());
+    rig.relaunch();
+
+    let drafts = &rig.execed.borrow()[0].json["composer"]["drafts"];
+    assert_eq!(drafts[0]["text"], "hi");
+}
+
+/// Answers the submission of "hi", which was sent once.
+fn accept(rig: &mut Rig) {
+    let sent = rig.harness.commands();
+    let [Action::SubmitComposer { submission_id, .. }] = sent[..] else {
+        panic!("expected one submission: {sent:?}");
+    };
+    rig.harness.model.accept_submission(
+        &rig.harness.commands_rx,
+        submission_id,
+        miso_core::protocol::Outcome::UserTurn,
     );
 }
 

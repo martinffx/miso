@@ -393,7 +393,7 @@ fn a_name_ranks_before_a_row_that_only_mentions_it() {
 }
 
 /// The user types `text` at the cursor, one character at a time.
-fn types(fixture: &mut Fixture, text: &str) {
+pub(super) fn types(fixture: &mut Fixture, text: &str) {
     for ch in text.chars() {
         let cursor = fixture.cursor();
         let mut draft: Vec<char> = fixture.draft().chars().collect();
@@ -421,19 +421,7 @@ fn a_space_after_plan_closes_the_picker_and_keeps_the_text() {
 }
 
 #[test]
-fn a_space_after_plan_keeps_the_draft_that_followed_the_command() {
-    let mut fixture = fixture();
-    fixture.opens_after("/foo");
-
-    types(&mut fixture, "plan ");
-
-    assert!(!fixture.is_open());
-    assert_eq!(fixture.draft(), "/plan foo");
-    assert_eq!(fixture.cursor(), 6);
-}
-
-#[test]
-fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
+fn a_space_over_a_previewed_planner_accepts_planner() {
     let mut fixture = fixture();
     let skills =
         miso_ui_store::test_support::skill_catalog(fixture._root.path(), &[("planner", "")]);
@@ -448,8 +436,8 @@ fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
     types(&mut fixture, " ");
 
     assert!(!fixture.is_open());
-    assert_eq!(fixture.draft(), "/plan ");
-    assert_eq!(fixture.cursor(), 6);
+    assert_eq!(fixture.draft(), "/planner ");
+    assert_eq!(fixture.cursor(), 9);
 }
 
 #[test]
@@ -484,16 +472,4 @@ fn a_space_after_plan_or_a_skill_closes_the_picker_and_keeps_the_arguments() {
         assert_eq!(fixture.draft(), format!("/{typed}"));
         assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
     }
-}
-
-#[test]
-fn enter_after_a_built_in_and_a_space_runs_it_and_restores_the_draft() {
-    let mut fixture = fixture();
-    fixture.opens_after("/foo");
-    types(&mut fixture, "clear ");
-
-    fixture.forwards(PickerKey::Select);
-
-    assert!(fixture.sent.try_recv().is_ok(), "the built-in is run");
-    assert_eq!(fixture.draft(), "foo");
 }
