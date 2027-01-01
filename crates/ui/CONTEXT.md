@@ -35,6 +35,10 @@ _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agen
 The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments (shown after the text while the Skill has none, and never part of it), and, for main only, Composer History. The Viewed Agent's draft is the one shown, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
 _Avoid_: Composer state, input buffer.
 
+**Composer Handover**:
+What the Composer Store gives the Miso that replaces this one: every unsent draft, with its cursor and kind, and Composer History.
+_Avoid_: saved drafts, draft file.
+
 **UI Store**:
 The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Model Picker lists models from, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.

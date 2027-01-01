@@ -26,3 +26,9 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Why:** A Mode that another Client or a plan decision set since must stand, and the thread cannot see reasoning effort. Yolo Mode and Auto Approval already end with a restart, and turning them on again without the user would be unsafe.
 - **Also touched:** `crates/core/src/types.rs`, `crates/agent/loop/src/root.rs`, `src/app/remote.rs`, `crates/daemon/acp/src/thread.rs` and `thread/trust.rs`, for the new `OpenStart::Empty`.
 - **Source:** `feat/autoupdate-clients`, batch 1
+
+## T5: what the drafts handover leaves out
+
+- **Answer:** While Composer History is browsed, the set-aside draft is exported with its cursor at the end. Blank drafts are left out. The first-Session test and the glossary entry Composer Handover (`crates/ui/CONTEXT.md`) are outside the plan's files.
+- **Why:** History keeps no cursor for the set-aside draft, and Down puts it at the end today.
+- **Source:** `feat/autoupdate-clients`, batch 1
