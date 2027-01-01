@@ -87,8 +87,9 @@ fn the_occurrence_that_earned_the_group_is_marked() {
         ("rs", "cafe\u{301}.rs", &["rs"]),
         ("rs", "e\u{301}ü.rs", &["rs"]),
         ("本", "docs/日本語.md", &["本"]),
-        // a cluster of several letters before the match
+        // clusters of several letters before the match
         ("rs", "👩\u{200d}👩👩.rs", &["rs"]),
+        ("rs", "🇫🇷🇩🇪.rs", &["rs"]),
         ("日md", "docs/日本語.md", &["日", "md"]),
     ];
 

@@ -228,6 +228,7 @@ Known limitations:
 - Paths are shared across repositories, so picking `README.md` in one lifts it in all.
 - A repository with more than 10,000 files and folders is still only partly searched.
 - Two Miso processes saving at the same moment can lose one Pick.
+- A file name stored with separate accent marks, as macOS can write them, is found by typing it without the accent, not with a composed one.
 
 ## Open Questions
 

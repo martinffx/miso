@@ -8,7 +8,6 @@ use crate::ranking::{Row, marker, rank};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
-use chrono::Utc;
 use miso_core::command::registry::{
     RecognizedSlash, SkillLookup, SlashCommandId, lookup, recognize, skill_command_name,
     skill_named_by,
@@ -205,7 +204,7 @@ impl Picker {
         };
         let catalog = command_catalog(&self.skills);
         let scores = match &self.startup.picks {
-            Some(picks) => picks.commands.scores(Utc::now()),
+            Some(picks) => picks.commands.scores(self.now()),
             None => Scores::default(),
         };
         self.open = Some(Open::Commands(CommandPicker {
@@ -397,7 +396,7 @@ impl Picker {
         if let Some(picks) = &self.startup.picks
             && !disruptive
         {
-            picks.commands.record(&row.value, Utc::now());
+            picks.commands.record(&row.value, self.now());
         }
     }
 

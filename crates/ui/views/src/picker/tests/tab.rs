@@ -4,7 +4,7 @@ use super::commands::types;
 use super::ranking::{offered, with_skills};
 use super::*;
 use crate::PickStores;
-use chrono::Utc;
+use chrono::DateTime;
 use miso_core::frecency::Frecency;
 
 const SPEC: &[(&str, &str)] = &[
@@ -133,7 +133,7 @@ fn the_rows_are_previewed_in_the_order_the_picks_give() {
         commands: Frecency::at(dir.path().join("command-picks.json")),
         files: Frecency::at(dir.path().join("file-picks.json")),
     };
-    picks.commands.record("spec-plan", Utc::now());
+    picks.commands.record("spec-plan", DateTime::UNIX_EPOCH);
     let skills = fixture.picker.skills.clone();
     let startup = StartupSelectionMetadata {
         picks: Some(picks),
@@ -169,7 +169,7 @@ fn the_only_skill_is_accepted_and_recorded() {
     assert_eq!(fixture.cursor(), 8);
     assert!(!fixture.is_open());
     assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
-    assert!(picks.commands.scores(Utc::now()).of("review") > 0.0);
+    assert!(picks.commands.scores(DateTime::UNIX_EPOCH).of("review") > 0.0);
 }
 
 #[test]

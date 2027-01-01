@@ -5,7 +5,7 @@ use super::commands::types;
 use super::ranking::{offered, with_skills};
 use super::*;
 use crate::PickStores;
-use chrono::Utc;
+use chrono::DateTime;
 use miso_core::frecency::Frecency;
 use std::path::Path;
 
@@ -14,7 +14,7 @@ fn command_picks(dir: &Path) -> Frecency {
 }
 
 fn score(dir: &Path, name: &str) -> f64 {
-    command_picks(dir).scores(Utc::now()).of(name)
+    command_picks(dir).scores(DateTime::UNIX_EPOCH).of(name)
 }
 
 /// The fixture's Picker, remembering its Picks in `dir`.

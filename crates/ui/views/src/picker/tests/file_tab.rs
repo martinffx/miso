@@ -27,6 +27,18 @@ fn tab_extends_to_the_shared_start_and_then_shows_each_row_wrapping() {
 }
 
 #[test]
+fn tab_extends_through_an_accent_stored_as_a_separate_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = previewing(dir.path(), false);
+    fixture.opens_files_after("");
+    fixture.types_at_cursor("caf");
+    fixture.finds(&["cafe\u{301}-a.md", "cafe\u{301}-b.md"]);
+
+    assert_eq!(fixture.tabs(), "@cafe\u{301}-");
+    assert_eq!(fixture.tabs(), "@cafe\u{301}-a.md");
+}
+
+#[test]
 fn extending_counts_every_match_not_only_those_listed() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = previewing(dir.path(), false);

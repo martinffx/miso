@@ -43,7 +43,7 @@ pub(crate) fn rank<'a>(
             let (group, quality) = if words.is_empty() {
                 (Group::Exact, 0)
             } else {
-                let name = Utf32Str::new(row.name, &mut buf);
+                let name = letters(row.name, &mut buf);
                 let mut quality = 0;
                 for word in &words {
                     quality += u32::from(word.atom.score(name, &mut matcher)?);
@@ -80,7 +80,7 @@ pub(crate) fn marker(query: &str) -> impl FnMut(&str) -> Vec<Range<usize>> {
     let mut matcher = matcher();
     let mut buf = Vec::new();
     move |name| {
-        let text = Utf32Str::new(name, &mut buf);
+        let text = letters(name, &mut buf);
         let mut found = Vec::new();
         for word in &words {
             let starts = || (0..text.len()).filter(|&start| word.is_at(text, start));
@@ -94,12 +94,23 @@ pub(crate) fn marker(query: &str) -> impl FnMut(&str) -> Vec<Range<usize>> {
                 }
             }
         }
-        byte_ranges(name, text, found)
+        byte_ranges(name, found)
     }
 }
 
-/// The matcher's positions in `text`, which was made from `name`, as byte ranges of `name`.
-fn byte_ranges(name: &str, text: Utf32Str<'_>, mut positions: Vec<u32>) -> Vec<Range<usize>> {
+/// `name` as the matcher reads it. `Utf32Str::new` takes a name whose letters all start in ASCII
+/// for ASCII, accents and all, and a typed accent then never matches it.
+fn letters<'a>(name: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if name.is_ascii() {
+        return Utf32Str::Ascii(name.as_bytes());
+    }
+    buf.clear();
+    buf.extend(graphemes(name));
+    Utf32Str::Unicode(buf)
+}
+
+/// The matcher's positions in the `letters` of `name`, as byte ranges of `name`.
+fn byte_ranges(name: &str, mut positions: Vec<u32>) -> Vec<Range<usize>> {
     positions.sort_unstable();
     positions.dedup();
     let clusters = if name.is_ascii() {
@@ -109,11 +120,10 @@ fn byte_ranges(name: &str, text: Utf32Str<'_>, mut positions: Vec<u32>) -> Vec<R
     };
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for at in positions.into_iter().map(|at| at as usize) {
-        let cluster = match text {
-            _ if clusters.is_empty() => Some(at..at + 1),
-            // The matcher counts bytes, not graphemes, when each grapheme starts in ASCII.
-            Utf32Str::Ascii(_) => clusters.iter().find(|range| range.contains(&at)).cloned(),
-            Utf32Str::Unicode(_) => clusters.get(at).cloned(),
+        let cluster = if clusters.is_empty() {
+            Some(at..at + 1)
+        } else {
+            clusters.get(at).cloned()
         };
         let Some(range) = cluster else {
             continue;
@@ -131,9 +141,10 @@ fn clusters(name: &str) -> Vec<Range<usize>> {
     let mut clusters: Vec<Range<usize>> = Vec::new();
     for (start, letter) in name.char_indices() {
         let end = start + letter.len_utf8();
-        // Whether a break falls before a letter depends on nothing after it.
+        // Whether a break falls before a letter depends on nothing after it, nor on anything
+        // before the last break.
         match clusters.last_mut() {
-            Some(last) if graphemes(&name[..end]).count() == graphemes(&name[..start]).count() => {
+            Some(last) if graphemes(&name[last.start..end]).count() == 1 => {
                 last.end = end;
             }
             _ => clusters.push(start..end),
@@ -342,6 +353,8 @@ mod tests {
             // inside over fuzzy
             ("rev", "gfreview", "r-e-v"),
             ("spec pl", "aspect-apple-spec", "spec-pxl"),
+            // the last byte of a separate accent mark is no separator
+            ("b", "x-b", "cafe\u{301}b"),
         ];
 
         for &(query, better, worse) in cases {
@@ -363,6 +376,8 @@ mod tests {
             ("ÜBER", "über", "über.rs"),
             ("uber", "Über", "Über.rs"),
             ("src/über.rs", "src/Über.rs", "src/Über.rs.bak"),
+            // accents stored as separate marks
+            ("cafe\u{301}", "cafe\u{301}", "cafe\u{301}-b"),
         ];
 
         for &(query, exact, longer) in cases {
