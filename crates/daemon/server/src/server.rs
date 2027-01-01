@@ -71,6 +71,7 @@ mod attach;
 mod follow;
 mod plan_handoff;
 mod read;
+mod runtime_switch;
 pub(crate) mod shutdown;
 
 use shutdown::Shutdown;
@@ -186,7 +187,7 @@ impl Server {
                     None => reader.next().await,
                 } }, if accepting => match incoming? {
                     None => return Ok(()),
-                    Some(Ok(message)) if matches!(message.call, ClientCall::Open(_)) => {
+                    Some(Ok(message)) if opens_runtime(&message.call) => {
                         let mut open = serving.handle(message).boxed();
                         tokio::select! {
                             biased;
@@ -540,6 +541,21 @@ impl<'a> Serving<'a> {
             self.answered.insert(id, reply.clone());
             return Some(reply_message(id, reply));
         }
+        if session_id == attached.session_id()
+            && let Some(reply) = runtime_switch::select(attached, id, &action).await
+        {
+            if matches!(
+                reply,
+                Reply::Accepted {
+                    outcome: Some(Outcome::NewSession { .. }),
+                    ..
+                }
+            ) {
+                self.follow = None;
+            }
+            self.answered.insert(id, reply.clone());
+            return Some(reply_message(id, reply));
+        }
         if session_id == attached.session_id() && is_clear(&action, attached) {
             let reply = start_new(attached).await;
             if matches!(reply, Reply::Accepted { .. }) {
@@ -619,6 +635,19 @@ fn scan_failed(what: &str, error: &tokio::task::JoinError) -> RpcError {
 /// The next message of the Client's follow, or `None` when there is nothing more to follow.
 async fn next_update(follow: &mut Option<Follow>) -> Option<ServerMessage> {
     follow.as_mut()?.next().await
+}
+
+/// Calls that can block on a new CLI handshake. Abandon them on disconnect.
+fn opens_runtime(call: &ClientCall) -> bool {
+    matches!(
+        call,
+        ClientCall::Open(_)
+            | ClientCall::Request(RequestParams {
+                action: Action::SetModel(_)
+                    | Action::SetSetting(miso_core::config::Setting::Model(_)),
+                ..
+            })
+    )
 }
 
 /// Whether `action` is a Composer submission the loop would resolve to `/clear`, classified by

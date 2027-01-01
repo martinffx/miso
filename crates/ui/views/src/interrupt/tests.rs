@@ -482,6 +482,7 @@ fn call(id: ItemId) -> ApprovalCall {
 fn calls_head(owner: Owner, calls: Vec<(ItemId, ItemState)>) -> PromptHead {
     PromptHead {
         owner,
+        external: Vec::new(),
         calls: calls
             .into_iter()
             .map(|(id, state)| (call(id), state))

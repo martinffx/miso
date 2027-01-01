@@ -95,7 +95,8 @@ fn argument_lines(arguments: &serde_json::Value) -> Vec<String> {
 }
 
 /// What the prompt last turned into tabs: the head's owner and calls and the waiting count.
-type Pushed = (Owner, Vec<(ApprovalCall, ItemState)>, usize);
+type External = Vec<(miso_core::types::ExternalPermission, ItemState)>;
+type Pushed = (Owner, Vec<(ApprovalCall, ItemState)>, usize, External);
 
 pub struct PermissionPrompt {
     agent: Shared<AgentStore>,
@@ -146,10 +147,17 @@ impl PermissionPrompt {
         let (pushed, label) = {
             let agent = self.agent.borrow();
             let state = agent.state();
-            let Some(head) = prompt_head(state).filter(|head| !head.calls.is_empty()) else {
+            let Some(head) = prompt_head(state)
+                .filter(|head| !head.calls.is_empty() || !head.external.is_empty())
+            else {
                 return;
             };
-            let pushed = (head.owner, head.calls, sessions_waiting(state));
+            let pushed = (
+                head.owner,
+                head.calls,
+                sessions_waiting(state),
+                head.external,
+            );
             if self.pushed.as_ref() == Some(&pushed) {
                 return;
             }
@@ -159,8 +167,71 @@ impl PermissionPrompt {
             };
             (pushed, label)
         };
-        self.set_calls(label.as_deref(), pushed.2, &pushed.1);
+        if pushed.3.is_empty() {
+            self.panel.reset_footer();
+            self.set_calls(label.as_deref(), pushed.2, &pushed.1);
+        } else {
+            let agent = self.agent.borrow();
+            let profile = agent.root().and_then(|root| {
+                let owner = match pushed.0 {
+                    Owner::Root(_) => root,
+                    Owner::Child(id) => root.live().child(id)?,
+                };
+                Some(owner.settings().model.provider())
+            });
+            let chip = format!(
+                "{} CLI",
+                profile.map_or_else(|| "External".into(), |id| escaped_line(id.as_str()))
+            );
+            let chip = if let Some(owner) = label {
+                format!("{} · {chip}", escaped_line(&owner))
+            } else {
+                chip
+            };
+            let tabs = pushed
+                .3
+                .iter()
+                .map(|(request, state)| Self::external_tab(request, *state))
+                .collect();
+            self.calls.clear();
+            // The CLI accepts only its own option ids. No note or Miso rule is sent.
+            self.panel.close_editor();
+            self.panel
+                .set_footers("Enter choose · Esc cancel", "↑↓ scroll · Esc cancel");
+            self.panel.set_tabs(chip, tabs);
+        }
         self.pushed = Some(pushed);
+    }
+
+    fn external_tab(
+        request: &miso_core::types::ExternalPermission,
+        state: ItemState,
+    ) -> PromptTab<ItemId> {
+        use miso_core::types::ExternalChoice;
+        let title = escaped_line(&request.title);
+        PromptTab {
+            key: request.id,
+            label: text::ellipsize(&title, TAB_LABEL_CELLS),
+            banner: Some("CLI controls execution".into()),
+            body: vec![BodyLine::strong(title)],
+            required_lines: 1,
+            options: request
+                .options
+                .iter()
+                .map(|option| PromptOption {
+                    label: escaped_line(&option.name),
+                    description: match option.kind {
+                        ExternalChoice::AllowAlways => Some("Always allow in this CLI".into()),
+                        ExternalChoice::RejectAlways => Some("Always reject in this CLI".into()),
+                        ExternalChoice::AllowOnce | ExternalChoice::RejectOnce => None,
+                    },
+                })
+                .collect(),
+            state: match state {
+                ItemState::Open => TabState::Open,
+                ItemState::Sent => TabState::Sent,
+            },
+        }
     }
 
     /// Shows `calls` of the Subagent named `owner` (none for the main session), the first of
@@ -462,6 +533,17 @@ impl PermissionPrompt {
         match outcome {
             PanelOutcome::Commit { key, option, note } => self.decide(key, option, &note),
             PanelOutcome::Interrupt => {
+                if key.code == Key::Esc
+                    && self.pushed.as_ref().is_some_and(|head| !head.3.is_empty())
+                {
+                    if self.panel.is_drawn()
+                        && let Some(id) = self.panel.selected()
+                        && self.agent.borrow_mut().answer_external(id, None)
+                    {
+                        self.sync();
+                    }
+                    return;
+                }
                 let source = if key.code == Key::Esc {
                     InterruptSource::Esc
                 } else {
@@ -473,6 +555,19 @@ impl PermissionPrompt {
     }
 
     fn decide(&mut self, id: ItemId, option: usize, note: &str) {
+        if let Some((request, _)) = self
+            .pushed
+            .as_ref()
+            .and_then(|head| head.3.iter().find(|(request, _)| request.id == id))
+        {
+            if let Some(choice) = request.options.get(option) {
+                self.agent
+                    .borrow_mut()
+                    .answer_external(id, Some(choice.id.clone()));
+                self.sync();
+            }
+            return;
+        }
         let Some((call, _)) = self.calls.iter().find(|(call, _)| call.tool_item_id == id) else {
             return;
         };

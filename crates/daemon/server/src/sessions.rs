@@ -26,7 +26,7 @@ use miso_agent::Command;
 use miso_agent::RootClose;
 use miso_agent::RootReload;
 use miso_client::{Catalogs, OpenStart, SandboxStatus, SessionEntry};
-use miso_core::config::{TrustStanding, home_of};
+use miso_core::config::{ModelId, ProviderId, TrustStanding, home_of};
 use miso_core::project::{
     ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths,
 };
@@ -142,7 +142,7 @@ impl SessionRegistry {
         cwd: PathBuf,
         env: ClientEnv,
     ) -> Result<Attached, OpenError> {
-        let seat = self.seat(start, &cwd, &env).await?;
+        let seat = self.seat(start, &cwd, &env, None).await?;
         Ok(Attached {
             seat,
             registry: self.clone(),
@@ -271,11 +271,20 @@ impl SessionRegistry {
 
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
     /// cannot leave a root half started. A root nobody then holds is stopped like any other.
-    async fn seat(&self, start: OpenStart, cwd: &Path, env: &ClientEnv) -> Result<Seat, OpenError> {
+    async fn seat(
+        &self,
+        start: OpenStart,
+        cwd: &Path,
+        env: &ClientEnv,
+        selected: Option<ModelId>,
+    ) -> Result<Seat, OpenError> {
         let (registry, cwd, env) = (self.clone(), cwd.to_path_buf(), env.clone());
         let (opening, _waiting) = watch::channel(());
         joined(
-            tokio::spawn(async move { registry.open_root(start, cwd, env, opening).await }).await,
+            tokio::spawn(
+                async move { registry.open_root(start, cwd, env, opening, selected).await },
+            )
+            .await,
         )?
     }
 
@@ -285,6 +294,7 @@ impl SessionRegistry {
         cwd: PathBuf,
         env: ClientEnv,
         opening: watch::Sender<()>,
+        selected: Option<ModelId>,
     ) -> Result<Seat, OpenError> {
         loop {
             let target = match &start {
@@ -303,7 +313,9 @@ impl SessionRegistry {
                     Claim::Vacant(pending) => (Some(pending), StartupSessionMode::Resume(id)),
                 },
             };
-            return self.start_root(pending, mode, &cwd, env, opening).await;
+            return self
+                .start_root(pending, mode, &cwd, env, opening, selected)
+                .await;
         }
     }
 
@@ -357,6 +369,7 @@ impl SessionRegistry {
         cwd: &Path,
         env: ClientEnv,
         opening: watch::Sender<()>,
+        selected: Option<ModelId>,
     ) -> Result<Seat, OpenError> {
         let host = &self.0.host;
         let (store_root, user, cwd) = (
@@ -384,7 +397,17 @@ impl SessionRegistry {
         }
         // A disconnected Client can abandon a new CLI before it owns any
         // conversation. Once startup succeeds, finish registration as usual.
-        let default = defaults.effective_model();
+        // A model switch must fail before moving the Client if credentials are
+        // missing. A normal open still offers the transcript and a setup hint.
+        if let Some(model) = &selected
+            && host.providers().table().acp(&model.provider()).is_none()
+        {
+            host.providers()
+                .get(&model.provider())
+                .await
+                .map_err(|e| OpenError::Io(e.to_string()))?;
+        }
+        let default = selected.unwrap_or_else(|| defaults.effective_model());
         let external = startup.runtime().is_none()
             && host.providers().table().acp(&default.provider()).is_some();
         let (model, driver) = tokio::select! {
@@ -526,11 +549,26 @@ impl Attached {
         Ok(())
     }
 
-    pub(crate) async fn fresh(&self) -> Result<Self, OpenError> {
-        let launch = self.context().origin.launch_directory().to_path_buf();
-        self.registry
-            .open(OpenStart::New, launch, self.env.clone())
-            .await
+    pub(crate) fn is_acp(&self, provider: &ProviderId) -> bool {
+        let table = self.registry.0.host.providers().table();
+        table.acp(provider).is_some()
+    }
+
+    pub(crate) async fn fresh_model(&self, model: Option<ModelId>) -> Result<Self, OpenError> {
+        let cwd = self.context().origin.launch_directory().to_path_buf();
+        let seat = self
+            .registry
+            .seat(OpenStart::New, &cwd, &self.env, model)
+            .await?;
+        Ok(Self {
+            seat,
+            registry: self.registry.clone(),
+            env: self.env.clone(),
+        })
+    }
+
+    pub(crate) fn fresh(&self) -> impl Future<Output = Result<Self, OpenError>> + '_ {
+        self.fresh_model(None)
     }
 
     pub(crate) fn move_to(&mut self, fresh: Self) {
