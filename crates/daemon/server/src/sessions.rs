@@ -40,6 +40,7 @@ use miso_session::{SessionStore, SessionStoreError};
 use miso_session::{Startup, StartupError, resolve_startup};
 use miso_tools::ShellSandbox;
 
+mod running;
 mod wake;
 use wake::Markers;
 pub(crate) use wake::wake_cut_off;
@@ -256,16 +257,7 @@ impl SessionRegistry {
     /// it. A root that only waits for an approval or an answer has none. The feeds are taken under
     /// the lock and read after it, so no root's loop is held up by the count.
     pub(crate) fn unfinished_sessions(&self) -> usize {
-        let feeds: Vec<FeedHandle> = self
-            .0
-            .roots
-            .lock()
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Live(root) => Some(root.feed.clone()),
-                Slot::Starting(_) | Slot::Closing(_) => None,
-            })
-            .collect();
+        let feeds = self.live_feeds();
         feeds.iter().filter(|feed| feed.has_work_to_wake()).count()
     }
 

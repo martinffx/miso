@@ -118,6 +118,11 @@ impl ChildFeeds {
         lock(&self.0).get(&id).cloned()
     }
 
+    /// The feeds of every child that is running.
+    pub fn all(&self) -> Vec<FeedHandle> {
+        lock(&self.0).values().cloned().collect()
+    }
+
     pub fn insert(&self, id: Uuid, feed: FeedHandle) {
         lock(&self.0).insert(id, feed);
     }
@@ -151,12 +156,17 @@ impl FeedHandle {
         self.children.clone()
     }
 
+    /// The Session as of the last written line.
+    pub fn session(&self) -> Session {
+        lock(&self.state).session.clone()
+    }
+
     /// Whether this feed's Session, or a Subagent it lists, has work that loading it would
     /// continue (`Session::has_work_to_wake`): a turn or message that is executing, its own or a
     /// Subagent's. A Session that only waits for an approval or an answer has none. It reads the
     /// Session as of the last written line, under the feed's lock, and sends no command.
     pub fn has_work_to_wake(&self) -> bool {
-        let session = lock(&self.state).session.clone();
+        let session = self.session();
         session.has_work_to_wake(session.live().children().iter().map(|(_, child)| child))
     }
 
