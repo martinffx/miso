@@ -3,7 +3,41 @@ use miso_core::config::SettingKey;
 
 #[tokio::test]
 async fn acp_disconnecting_during_startup_reaps_the_unbound_process() {
+    disconnect_during_startup(Startup::Open).await;
+}
+
+#[tokio::test]
+async fn acp_disconnecting_after_a_pipelined_call_abandons_startup() {
+    disconnect_during_startup(Startup::PipelinedOpen).await;
+}
+
+#[tokio::test]
+async fn acp_disconnecting_during_clear_abandons_startup() {
+    disconnect_during_startup(Startup::Clear).await;
+}
+
+enum Startup {
+    Open,
+    PipelinedOpen,
+    Clear,
+}
+
+async fn disconnect_during_startup(start: Startup) {
     let f = Fixture::new(instant("native")).await;
+    let mut c = f.connect();
+    c.hello().await;
+    let open = ClientCall::Open(OpenParams {
+        start: OpenStart::New,
+        cwd: f.launch(),
+        env: BTreeMap::from([("SHELL".into(), "/bin/sh".into())]),
+    });
+    let opening = match start {
+        Startup::Clear => ClientCall::Request(RequestParams {
+            session_id: c.open(OpenStart::New).await,
+            action: submission("/clear"),
+        }),
+        Startup::Open | Startup::PipelinedOpen => open.clone(),
+    };
     let config: miso_core::config::Config = toml::from_str(
         r#"
         model = "script/default"
@@ -30,18 +64,15 @@ done
 "#,
     )
     .unwrap();
-    let mut c = f.connect();
-    c.hello().await;
-    c.send(
-        Uuid::new_v4(),
-        ClientCall::Open(OpenParams {
-            start: OpenStart::New,
-            cwd: f.launch(),
-            env: BTreeMap::from([("SHELL".into(), "/bin/sh".into())]),
-        }),
-    )
-    .await;
+    c.send(Uuid::new_v4(), opening).await;
     eventually("CLI sees initialize", || f.launch().join("sent").exists()).await;
+    if matches!(start, Startup::PipelinedOpen) {
+        c.send(
+            Uuid::new_v4(),
+            ClientCall::Hello(HelloParams::ours(test_build_id())),
+        )
+        .await;
+    }
     let pid = std::fs::read_to_string(f.launch().join("pid")).unwrap();
     drop((c.writer, c.reader));
     tokio::time::timeout(Duration::from_secs(3), c.served)
@@ -77,7 +108,25 @@ done
 "#,
     )
     .unwrap();
-    let (fresh, _) = f.open(OpenStart::New).await;
+    let mut fresh = f.connect();
+    fresh.hello().await;
+    let opening_id = Uuid::new_v4();
+    fresh.send(opening_id, open).await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    for id in [first, second] {
+        fresh
+            .send(id, ClientCall::Hello(HelloParams::ours(test_build_id())))
+            .await;
+    }
+    assert!(
+        matches!(fresh.recv().await, (Some(id), Ok(ServerResult::Opened(_))) if id == opening_id)
+    );
+    for expected in [first, second] {
+        assert!(
+            matches!(fresh.recv().await, (Some(id), Ok(ServerResult::Hello(_))) if id == expected)
+        );
+    }
     drop(fresh);
     f.settle().await;
 }

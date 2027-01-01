@@ -124,6 +124,38 @@ async fn acp_without_restore_support_stays_readable_and_refuses_a_fresh_conversa
         submit(&resumed, "next").await,
         Reply::Failed { .. }
     ));
+    use miso_core::protocol::Outcome;
+    assert!(matches!(
+        submit(&resumed, "/model").await,
+        Reply::Accepted {
+            outcome: Some(Outcome::Providers(_)),
+            ..
+        }
+    ));
+    assert!(matches!(
+        submit(&resumed, "/config").await,
+        Reply::Accepted {
+            outcome: Some(Outcome::Config(_)),
+            ..
+        }
+    ));
+    assert!(matches!(
+        submit(&resumed, "/quit").await,
+        Reply::Accepted {
+            outcome: Some(Outcome::Exit),
+            ..
+        }
+    ));
+    assert!(matches!(
+        queue(
+            &resumed,
+            Action::SetModel("script/another".parse().unwrap())
+        )
+        .await
+        .unwrap(),
+        Reply::Failed { .. }
+    ));
+    assert_eq!(snapshot(&resumed).await.turns(), original.turns());
     let requests = std::fs::read_to_string(f.launch().join("requests")).unwrap();
     assert_eq!(requests.matches("session/new").count(), 1);
     assert_eq!(requests.matches("session/prompt").count(), 1);

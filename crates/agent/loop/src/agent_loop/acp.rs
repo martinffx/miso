@@ -93,16 +93,16 @@ async fn drive<P>(
             live.finish_request();
             continue;
         }
-        let agent = match client {
-            Ok(agent) => agent,
-            Err(reason) => {
-                live.fail_request(reason.clone());
-                continue;
-            }
-        };
         let save = matches!(action, Action::SetSetting(_));
         match action {
             Action::SetModel(model) | Action::SetSetting(Setting::Model(model)) => {
+                let agent = match client {
+                    Ok(agent) => agent,
+                    Err(reason) => {
+                        live.fail_request(reason.clone());
+                        continue;
+                    }
+                };
                 let request = if save {
                     let Some(request) = config_saves::request(Setting::Model(model.clone()), live)
                     else {
@@ -137,46 +137,52 @@ async fn drive<P>(
             }
             _ => {}
         }
-        let input = submit(live, action, skills, providers)?;
-        live.finish_request();
-        if let Some(text) = input {
-            // The request is one batch. Only after finish_request has released it
-            // can the writer confirm the binding and the turn about to leave Miso.
-            if let Err(error) = live.last_saved().await {
-                live.report_write_failure(&error);
-                live.change(|d| d.interrupt_assistant_turn(InterruptCause::ProviderFailure));
-                *client = Err("Cannot send an ACP prompt until the Session is saved".into());
+        let Some(message) = resolve_input(live, action, skills, providers) else {
+            live.finish_request();
+            continue;
+        };
+        let agent = match client {
+            Ok(agent) => agent,
+            Err(reason) => {
+                live.fail_request(reason.clone());
                 continue;
             }
-            let result = prompt(live, agent.as_ref(), text, skills, commands, close, None).await;
-            if !live.session().live().external_permissions().is_empty() {
-                live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
+        };
+        let text = begin_turn(live, message)?;
+        live.finish_request();
+        // The request is one batch. Only after finish_request has released it
+        // can the writer confirm the binding and the turn about to leave Miso.
+        if let Err(error) = live.last_saved().await {
+            live.report_write_failure(&error);
+            live.change(|d| d.interrupt_assistant_turn(InterruptCause::ProviderFailure));
+            *client = Err("Cannot send an ACP prompt until the Session is saved".into());
+            continue;
+        }
+        let result = prompt(live, agent.as_ref(), text, skills, commands, close, None).await;
+        if !live.session().live().external_permissions().is_empty() {
+            live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
+        }
+        match result {
+            Ok(End::Finished) => live.change(assistant_turns::finalize)?,
+            Ok(End::Stopped { shutdown, settled }) => {
+                if !settled
+                    && let Ok(agent) = std::mem::replace(
+                        client,
+                        Err("ACP agent did not confirm cancellation. Reopen this Session.".into()),
+                    )
+                {
+                    agent.close().await;
+                }
+                if shutdown {
+                    break;
+                }
             }
-            match result {
-                Ok(End::Finished) => live.change(assistant_turns::finalize)?,
-                Ok(End::Stopped { shutdown, settled }) => {
-                    if !settled
-                        && let Ok(agent) = std::mem::replace(
-                            client,
-                            Err(
-                                "ACP agent did not confirm cancellation. Reopen this Session."
-                                    .into(),
-                            ),
-                        )
-                    {
-                        agent.close().await;
-                    }
-                    if shutdown {
-                        break;
-                    }
-                }
-                Err(error) => {
-                    live.change(|d| {
-                        d.interrupt_assistant_turn(InterruptCause::ProviderFailure);
-                        d.emit(LiveChange::Error(Some(AgentError::Other(error.clone()))));
-                    });
-                    *client = Err(error);
-                }
+            Err(error) => {
+                live.change(|d| {
+                    d.interrupt_assistant_turn(InterruptCause::ProviderFailure);
+                    d.emit(LiveChange::Error(Some(AgentError::Other(error.clone()))));
+                });
+                *client = Err(error);
             }
         }
     }
@@ -329,18 +335,18 @@ fn publish(live: &mut LiveSession, update: Update) -> Result<(), String> {
     Ok(())
 }
 
-fn submit<P>(
+fn resolve_input<P>(
     live: &mut LiveSession,
     action: Action,
     skills: &SkillCatalog,
     providers: &SharedProviders<P>,
-) -> Result<Option<String>, AgentError> {
+) -> Option<UserMessage> {
     let (text, piped) = match action {
         Action::SubmitComposer { text, .. } => (text, None),
         Action::SubmitPiped { text, piped, .. } => (text, Some(piped)),
         _ => {
             live.fail_request("This command is unavailable for an ACP Session");
-            return Ok(None);
+            return None;
         }
     };
     let mut message = match resolve_submission(&text, skills) {
@@ -361,31 +367,30 @@ fn submit<P>(
             } else {
                 Outcome::Config(entries)
             });
-            return Ok(None);
+            return None;
         }
         Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => {
             live.record_outcome(Outcome::Exit);
-            return Ok(None);
+            return None;
         }
         Ok(ResolvedSubmission::Builtin(_)) => {
             live.fail_request("This command is unavailable for an ACP Session");
-            return Ok(None);
+            return None;
         }
         Err(error) => {
             live.record_rejection(error);
-            return Ok(None);
+            return None;
         }
     };
     message.piped = piped;
+    Some(message)
+}
+
+fn begin_turn(live: &mut LiveSession, message: UserMessage) -> Result<String, AgentError> {
     let input = match &message.piped {
         Some(piped) => format!("{}\n\n{}", message.content, piped.as_str()),
         None => message.content.clone(),
     };
-    begin_turn(live, message)?;
-    Ok(Some(input))
-}
-
-fn begin_turn(live: &mut LiveSession, message: UserMessage) -> Result<(), AgentError> {
     let mut draft = live.draft();
     draft.emit(LiveChange::Error(None));
     let id = draft.apply_decider(|s| s.create_pending_user_turn(message))?;
@@ -394,5 +399,5 @@ fn begin_turn(live: &mut LiveSession, message: UserMessage) -> Result<(), AgentE
     draft.accept_submitting_turn_on_first_provider_event()?;
     live.commit_or_report(draft);
     live.record_outcome(Outcome::UserTurn);
-    Ok(())
+    Ok(input)
 }
