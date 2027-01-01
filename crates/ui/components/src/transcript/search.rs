@@ -21,7 +21,7 @@ const STEP_BYTES: usize = 16 * 1024;
 /// or streamed text would take all of it.
 const QUERY_BYTES: usize = 1024;
 
-/// The matches of a query. They are kept as entries and offsets, so another width needs a new
+/// The matches of a query. They are kept by entry key and as offsets, so another width needs a new
 /// search only where the view cuts a row off.
 #[derive(Default)]
 pub struct Search {
@@ -30,6 +30,8 @@ pub struct Search {
     folded: String,
     /// What was found in each entry, in drawn order.
     entries: Vec<Searched>,
+    /// Where each key is in `entries`.
+    places: HashMap<EntryKey, usize>,
     /// The current match: its entry, and which of that entry's matches it is.
     current: Option<(EntryKey, usize)>,
     /// The width of the view last stepped over.
@@ -148,11 +150,8 @@ impl Search {
             let (index, text_row) = layout.locate(top + usize::from(y));
             let entry = &layout.entries()[index].entry;
             let text = &entry.layout;
-            let searched = self.entries.get(index);
-            let (Some(row), Some(searched)) = (
-                text_row,
-                searched.filter(|searched| searched.key == entry.key),
-            ) else {
+            let searched = self.places.get(&entry.key).map(|&at| &self.entries[at]);
+            let (Some(row), Some(searched)) = (text_row, searched) else {
                 continue;
             };
             let source = text.source(row);
@@ -184,9 +183,11 @@ impl Search {
         };
         let searched = &self.entries[index];
         let range = &searched.matches[nth];
-        let Some(placed) = layout.entries().get(index).filter(|placed| {
-            placed.entry.key == searched.key && searched.holds(&placed.entry.layout, range)
-        }) else {
+        let Some(placed) = layout
+            .index_of(searched.key)
+            .map(|at| &layout.entries()[at])
+            .filter(|placed| searched.holds(&placed.entry.layout, range))
+        else {
             return position;
         };
         let row = |offset| placed.top + placed.gap + placed.entry.layout.position_of(offset).0;
@@ -199,7 +200,7 @@ impl Search {
     /// found again.
     fn place(&self) -> Option<(usize, usize)> {
         let (key, nth) = self.current?;
-        let index = self.entries.iter().position(|entry| entry.key == key)?;
+        let index = *self.places.get(&key)?;
         (nth < self.entries[index].matches.len()).then_some((index, nth))
     }
 
@@ -256,14 +257,17 @@ impl Search {
                 }
             })
             .collect();
+        let keys = self.entries.iter().map(|searched| searched.key);
+        self.places = keys.zip(0..).collect();
     }
 
     /// Keeps the current match where it still is, and otherwise takes the newest, once every
     /// newer entry is searched.
     fn choose(&mut self) -> bool {
         if let Some((key, nth)) = self.current
-            && let Some(entry) = self.entries.iter().find(|entry| entry.key == key)
+            && let Some(&at) = self.places.get(&key)
         {
+            let entry = &self.entries[at];
             if !entry.finished() {
                 return false;
             }

@@ -290,3 +290,20 @@ fn a_resize_keeps_the_cursor_on_its_character() {
     assert_eq!(walk.under(), "beta");
     assert_eq!(walk.go(&[Right]).under(), "eta");
 }
+
+#[test]
+fn a_mark_and_cursor_keep_their_characters_when_entries_are_added_above_and_below() {
+    let mut walk = Walk::new(vec![answer("alpha beta")]);
+    walk.mark().go(&[Motion::Right, Motion::Right]);
+    let selected = walk.copied();
+
+    surround(
+        &mut walk.selection.pinned.session,
+        answer("earlier"),
+        answer("later"),
+    );
+
+    assert_eq!(walk.copied(), selected);
+    assert_eq!(walk.under(), "pha beta");
+    assert_eq!(walk.go(&[Motion::Right]).under(), "ha beta");
+}

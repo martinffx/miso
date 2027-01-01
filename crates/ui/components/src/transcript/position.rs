@@ -8,6 +8,8 @@
 use super::text::TextLayout;
 use crate::projection::{BlockItems, Opened, separator_rows};
 use ratatui::text::Line;
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -42,6 +44,8 @@ impl Placed {
 pub struct TranscriptLayout {
     entries: Vec<Placed>,
     height: usize,
+    /// Each entry's index, made for the first lookup.
+    places: OnceCell<HashMap<EntryKey, usize>>,
 }
 
 impl TranscriptLayout {
@@ -71,6 +75,15 @@ impl TranscriptLayout {
     /// The entries, in drawn order.
     pub(super) fn entries(&self) -> &[Placed] {
         &self.entries
+    }
+
+    /// Where the entry named `key` is now, `None` once it is gone.
+    pub(super) fn index_of(&self, key: EntryKey) -> Option<usize> {
+        let places = self.places.get_or_init(|| {
+            let keys = self.entries.iter().map(|placed| placed.entry.key);
+            keys.zip(0..).collect()
+        });
+        places.get(&key).copied()
     }
 
     /// The entry holding `row`, and the row of its text there, `None` for the blank row above it.

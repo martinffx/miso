@@ -87,6 +87,16 @@ fn result(label: &str, delivery: ResultDeliveryState) -> Turn {
     ))
 }
 
+/// Puts a turn above the Session's and one below.
+fn surround(session: &mut Session, above: Turn, below: Turn) {
+    let mut turns = session.turns_mut_for_test();
+    let mut held: Vec<_> = std::iter::from_fn(|| turns.pop()).collect();
+    held.push(above);
+    held.reverse();
+    held.push(below);
+    held.into_iter().for_each(|turn| turns.push(turn));
+}
+
 fn session_of(turns: Vec<Turn>) -> Session {
     Session::with_turns_for_test(turns)
 }

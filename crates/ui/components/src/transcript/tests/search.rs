@@ -322,6 +322,23 @@ fn a_current_match_whose_entry_goes_gives_way_to_the_newest() {
 }
 
 #[test]
+fn matches_stay_lit_and_revealed_when_entries_are_added_above_them() {
+    let mut finding = Finding::new("needle", vec![answer("needle")]);
+    finding.finish();
+
+    // Drawn before the next step.
+    surround(
+        &mut finding.session,
+        answer("earlier"),
+        answer(&"later\n\n".repeat(30)),
+    );
+    finding.reveal();
+
+    assert_eq!(finding.lit(), lit(&[("needle", true)]));
+    assert_eq!(finding.count(), (Some(1), 1));
+}
+
+#[test]
 fn a_change_before_the_end_of_an_entry_is_searched_again() {
     let text = format!("thread{}", " x".repeat(100));
     let mut finding = Finding::new(
