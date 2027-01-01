@@ -130,9 +130,7 @@ impl Window {
 
     /// What is read of it.
     pub fn excerpt(&self) -> Excerpt {
-        let first = self.turns().front();
-        let missing_before = first.is_some_and(|turn| self.gap_before(turn.id()));
-        Excerpt::new(self.held.clone(), missing_before)
+        Excerpt::new(self.held.clone(), Arc::clone(&self.gaps))
     }
 
     /// Settles an open Assignment with `outcome`, which the Delegating Session ended it with.

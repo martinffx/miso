@@ -852,6 +852,11 @@ when the whole conversation fits. Closing it at the bottom resumes following.
 Pressing Enter in Find also keeps a held view in place on the last page.
 If Miso crashes, the report is [printed in the shell](#warnings-and-logs).
 
+A long Session opens at its end, and earlier turns load as you near them. A line
+marks where turns are not loaded: `⋯ loading turns` while they come, or why they
+could not, and your next scroll tries again. Hold PageUp to reach the first turn.
+Turns far from the view are let go after a minute and load again when you return.
+
 Drag in the transcript to select text. Double-click takes a word and triple-click
 takes a line. Drag onto the transcript's first or last row to scroll while you
 select. Releasing copies the text without gutters, padding or soft line breaks.

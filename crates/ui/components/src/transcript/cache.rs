@@ -23,6 +23,7 @@ use miso_core::protocol::AgentError;
 use miso_core::types::{
     ApprovedPlan, DelegationMetadata, Excerpt, ItemId, ResultDeliveryState, Turn, TurnId,
 };
+use miso_core::view_state::EdgeLoad;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,8 @@ pub struct TranscriptProps {
     pub thinking_clock_secs: Option<i64>,
     /// The key the hint under a queued message names.
     pub send_key: Option<Arc<str>>,
+    /// How the loads of missing turns have got on, by the turn each is before.
+    pub edges: Arc<HashMap<TurnId, EdgeLoad>>,
 }
 
 impl Same for TranscriptProps {
@@ -59,6 +62,7 @@ impl Same for TranscriptProps {
             && self.clock_secs == other.clock_secs
             && self.thinking_clock_secs == other.thinking_clock_secs
             && self.send_key == other.send_key
+            && Arc::ptr_eq(&self.edges, &other.edges)
     }
 }
 
@@ -97,9 +101,12 @@ impl TranscriptCache {
 
     /// Every row, the banner first, however far that is past what a view can hold.
     pub fn every_row(&mut self, props: TranscriptProps) -> Vec<Line<'static>> {
+        // What is missing before the first turn, its owner says in its own words.
+        let front = props.session.turns().front().map(|turn| turn.id());
         self.lay_out(props)
             .entries()
             .iter()
+            .filter(|placed| front.is_none_or(|id| placed.entry.key != EntryKey::Gap(id)))
             .flat_map(|placed| {
                 std::iter::repeat_n(Line::default(), placed.gap).chain(
                     placed
@@ -169,6 +176,7 @@ impl Block {
 }
 
 struct CachedTurn {
+    id: TurnId,
     /// The turn the blocks show, held so its pointer stays unique to it. `None` when live shell
     /// output fed them too, so they are not reused.
     turn: Option<Arc<Turn>>,
@@ -255,6 +263,7 @@ impl CachedTurn {
             .collect();
         code.keep();
         Self {
+            id: turn.id(),
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
             tick: ctx.thinking_tick,
             thinking_clock_secs,
@@ -296,7 +305,7 @@ impl Blocks {
         self.lay_out_assignment(session, ctx);
         self.lay_out_turns(props, ctx, &mut code.turns);
         self.lay_out_error(session, ctx.width);
-        self.entries(session)
+        self.entries(props)
     }
 
     fn lay_out_assignment(&mut self, session: &Excerpt, ctx: RenderContext<'_>) {
@@ -318,7 +327,11 @@ impl Blocks {
     ) {
         let session = &props.session;
         let live_shell_output = tool_progress_output(session, props.clock_secs);
-        let mut cached = std::mem::take(&mut self.turns).into_iter();
+        // By id: turns load and drop anywhere. One no longer held goes with its layout.
+        let mut cached: HashMap<TurnId, CachedTurn> = std::mem::take(&mut self.turns)
+            .into_iter()
+            .map(|turn| (turn.id, turn))
+            .collect();
         // Only the turns the Session still holds keep their code.
         let mut earlier = std::mem::take(code);
         self.turns = session
@@ -341,7 +354,7 @@ impl Blocks {
                         && cached.same_detail(&self.opened, &props.opened)
                         && !turn_reads_shell_output(turn, &live_shell_output)
                 };
-                let laid = match cached.next() {
+                let laid = match cached.remove(&turn.id()) {
                     Some(cached) if unchanged(&cached) => cached,
                     earlier => {
                         let earlier = earlier.map(|cached| cached.blocks).unwrap_or_default();
@@ -390,7 +403,8 @@ impl Blocks {
         });
     }
 
-    fn entries(&self, session: &Excerpt) -> TranscriptLayout {
+    fn entries(&self, props: &TranscriptProps) -> TranscriptLayout {
+        let session = &props.session;
         let banner = self
             .banner
             .iter()
@@ -404,13 +418,17 @@ impl Blocks {
             .iter()
             .zip(&self.turns)
             .flat_map(|(turn, cached)| {
+                let id = turn.id();
+                let gap = session
+                    .gap_before(id)
+                    .then(|| gap_entry(id, props.edges.get(&id), &props.theme, props.width));
                 // A Submitting result can revert, and then moves with the next delivery.
                 let movable = matches!(
                     &**turn,
                     Turn::DelegatedResult(result)
                         if result.attribution().delivery != ResultDeliveryState::Accepted
                 );
-                cached.blocks.iter().map(move |block| {
+                let blocks = cached.blocks.iter().map(move |block| {
                     let turn = turn.id();
                     let key = match &block.items {
                         BlockItems::Turn => EntryKey::Turn { turn, item: None },
@@ -424,13 +442,35 @@ impl Blocks {
                         },
                     };
                     block.entry(key, movable)
-                })
+                });
+                gap.into_iter().chain(blocks)
             });
         let error = self
             .error
             .iter()
             .map(|(_, block)| block.entry(EntryKey::Error, false));
         TranscriptLayout::new(banner.chain(assignment).chain(turns).chain(error))
+    }
+}
+
+/// The line that stands where turns are not held, before turn `turn`. It is one row whatever it
+/// says, so that no row below it moves as it changes.
+fn gap_entry(turn: TurnId, load: Option<&EdgeLoad>, theme: &UiTheme, width: u16) -> Entry {
+    let words = match load {
+        None => "⋯ turns not loaded".to_owned(),
+        Some(EdgeLoad::Loading) => "⋯ loading turns".to_owned(),
+        Some(EdgeLoad::Failed(reason)) => {
+            let reason = sanitize_terminal_text(reason).replace('\n', " ");
+            format!("⋯ could not load turns (scroll to retry): {reason}")
+        }
+    };
+    let line = clipped(vec![Span::styled(words, theme.muted)]);
+    Entry {
+        key: EntryKey::Gap(turn),
+        items: BlockItems::Turn,
+        movable: false,
+        joined: false,
+        layout: Arc::new(TextLayout::new(vec![line], width)),
     }
 }
 

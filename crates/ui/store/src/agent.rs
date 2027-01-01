@@ -10,6 +10,8 @@ use miso_core::mcp_permissions::{McpRule, ServerName};
 use miso_core::protocol::{Action, McpServerChange, RequestId};
 use miso_core::shell_permissions::PermissionRule;
 use miso_core::types::{Excerpt, McpState, TurnId};
+use miso_core::view_state::EdgeLoad;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -369,6 +371,28 @@ impl AgentStore {
     /// The turn at the top of the view while it is held, `None` while it follows.
     pub fn view_from(&mut self, turn: Option<TurnId>) {
         self.remote.view_from(turn);
+    }
+
+    /// Names the turns on screen, near it, selected or held, by Session, in place of those named
+    /// before. They are in use until others are named.
+    pub fn use_turns(&mut self, turns: Vec<(Uuid, TurnId)>) {
+        self.remote.use_turns(turns);
+    }
+
+    /// Asks for the turns missing before held turn `gap` of `session`, unless asked already:
+    /// those just before it, or when `newer` those just after the turn held before the gap.
+    pub fn load_edge(&mut self, session: Uuid, gap: TurnId, newer: bool) {
+        self.remote.load_edge(session, gap, newer);
+    }
+
+    /// Lets the loads that failed be asked for again.
+    pub fn retry_edges(&mut self) {
+        self.remote.retry_edges();
+    }
+
+    /// How the loads at the edges have got on, by the turn each is before.
+    pub fn edges(&self) -> Arc<HashMap<TurnId, EdgeLoad>> {
+        Arc::clone(self.remote.edge_loads())
     }
 
     /// Has the Daemon scan the root's Workspace Root for the File Reference picker.

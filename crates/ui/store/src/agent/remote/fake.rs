@@ -32,6 +32,8 @@ struct Wire {
     subagents: std::collections::HashMap<Uuid, (Seq, Session)>,
     /// Whether `turns` calls for Subagents are left unanswered.
     withholding: bool,
+    /// Whether every `turns` call is refused, as for a log that cannot be read.
+    failing_turns: bool,
     /// The line limit `turns` replies are made for, when not the Protocol's.
     max_line: Option<usize>,
     /// What the next wakes answer, and the opens they were asked for.
@@ -151,6 +153,11 @@ impl FakeConnection {
         self.wire().withholding = true;
     }
 
+    /// Refuses every later `turns` call, or answers them again.
+    pub fn refuses_turns(&self, refusing: bool) {
+        self.wire().failing_turns = refusing;
+    }
+
     /// Has this fake Daemon answer `turns` calls for `root`, as of line `seq`, for a store that
     /// was given its `attach` answer rather than having it arrive.
     pub fn holding_root(&self, seq: Seq, root: Session) {
@@ -244,6 +251,12 @@ impl DaemonConnection for FakeConnection {
                 Err(error) => ServerMessage::error(Some(message.id), error),
             };
             let answer = match root {
+                _ if wire.failing_turns => Some(ServerMessage::error(
+                    Some(message.id),
+                    RpcError::Server(ServerError::Io {
+                        message: "the log cannot be read".into(),
+                    }),
+                )),
                 Some((seq, root)) => Some(reply(*seq, root)),
                 None if wire.withholding => None,
                 None => Some(match wire.subagents.get(&params.session_id) {

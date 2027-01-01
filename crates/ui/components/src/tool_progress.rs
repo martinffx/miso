@@ -215,6 +215,7 @@ mod tests {
             thinking_clock_secs: None,
             opened: Default::default(),
             send_key: None,
+            edges: Default::default(),
         };
         TranscriptCache::default()
             .lay_out(props)

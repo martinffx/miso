@@ -144,6 +144,7 @@ fn props(session: &Session, width: u16, verbosity: Verbosity) -> TranscriptProps
         clock_secs: None,
         thinking_clock_secs: None,
         send_key: None,
+        edges: Default::default(),
     }
 }
 

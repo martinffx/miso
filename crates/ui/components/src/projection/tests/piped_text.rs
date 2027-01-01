@@ -106,6 +106,7 @@ fn a_view_held_on_the_note_stays_on_it() {
         clock_secs: None,
         thinking_clock_secs: None,
         send_key: None,
+        edges: Default::default(),
     });
 
     // Three rows of prompt, the note, a blank row and six of answer: eleven, so the last window

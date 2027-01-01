@@ -8,6 +8,7 @@
 mod find;
 mod mouse_selection;
 mod select_mode;
+mod window;
 
 use self::find::Find;
 pub(super) use self::find::FindKey;
@@ -20,7 +21,7 @@ use crate::theme;
 use crate::types::UiMsg;
 use miso_core::identity::same_map;
 use miso_core::turn::LiveEnd;
-use miso_core::types::Excerpt;
+use miso_core::types::{Excerpt, TurnId};
 use miso_ui_components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use miso_ui_components::banner;
 use miso_ui_components::logo::{self, Pose};
@@ -133,6 +134,8 @@ struct Pane {
     held_since: Option<(LiveEnd, Excerpt)>,
     /// Where Enter in find or a click left the view held, even when the end is visible.
     stayed: Option<Position>,
+    /// The turns the last draw had on screen, near it or selected.
+    near: Vec<TurnId>,
 }
 
 /// Whether `now` has put out more than `since`, whose live end is `live_end`: a turn or a change
@@ -252,6 +255,8 @@ impl Transcript {
     /// Over a selection, what one had pinned, or a find, it never follows: more may have
     /// arrived, and a match would move away.
     fn scroll(&mut self, rows: isize) {
+        // A load that failed is tried again.
+        self.agent.borrow_mut().retry_edges();
         let Some(drawn) = self.drawn_view() else {
             return;
         };
@@ -260,6 +265,7 @@ impl Transcript {
         let Some(layout) = self.panes.of(viewed).cache.laid_out() else {
             return;
         };
+        let rows = layout.stop_at_gap(from, height, rows);
         let to = if pinned || self.ui.borrow().select(transcript_mode).is_some() {
             layout.hold(from, height, rows)
         } else {
@@ -336,6 +342,7 @@ fn transcript_props(
         thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
             .then(|| ui.select(|ui| ui.now.timestamp())),
         send_key: ui.select(key_hints).send_queued,
+        edges: agent.edges(),
     })
 }
 
@@ -527,6 +534,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
         }
         match ev {
             Event::Tick => {
+                self.tick_window();
                 self.tick_selection();
                 self.tick_find();
                 // A key since that draw moved the Position, which the Tick then leaves alone.

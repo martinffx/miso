@@ -15,7 +15,7 @@ use miso_core::find::Query;
 use miso_core::identity::Same;
 use miso_core::keymap::Keymap;
 use miso_core::protocol::RequestId;
-use miso_core::types::Excerpt;
+use miso_core::types::{Excerpt, TurnId};
 use miso_core::view_state::CursorStyle;
 use miso_ui_components::projection::{Opened, Verbosity};
 use miso_ui_components::theme::UiTheme;
@@ -78,7 +78,7 @@ impl FindKey {
 
 /// One find, over the view it was opened on.
 pub(super) struct Find {
-    viewed: Option<Uuid>,
+    pub(super) viewed: Option<Uuid>,
     session: Uuid,
     query: TextEditor,
     search: Search,
@@ -88,6 +88,8 @@ pub(super) struct Find {
     /// Where the view was read from when find opened, and what was open in it.
     origin: Position,
     opened: [Arc<HashSet<Opened>>; Verbosity::ALL.len()],
+    /// The turns around `origin`, held so that Esc finds them.
+    pub(super) origin_turns: Vec<TurnId>,
 }
 
 /// Where the search of the whole log has got to for the query as it is.
@@ -247,15 +249,19 @@ impl Transcript {
             return;
         };
         let theme = self.ui.borrow().select(theme);
+        let (viewed, session) = (drawn.viewed, drawn.props.session.id());
+        let pane = self.panes.of(viewed);
+        let (opened, origin_turns) = (pane.opened.clone(), pane.near.clone());
         let find = Find {
-            viewed: drawn.viewed,
-            session: drawn.props.session.id(),
+            viewed,
+            session,
             query: TextEditor::new(theme).with_clock(self.clock.clone()),
             search: Search::default(),
             daemon: Daemon::Unasked(None),
             stepped: false,
             origin,
-            opened: self.panes.of(drawn.viewed).opened.clone(),
+            opened,
+            origin_turns,
         };
         self.doing = Doing::Finding(Box::new(find));
     }

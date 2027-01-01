@@ -32,6 +32,10 @@ _Avoid_: tail, latest turns.
 The part of a Session's Turns that a Client holds, with the Session's state. It always holds the Live end, says where Turns are missing, and drops those not used for a while. It is never the whole Session and cannot stand for one.
 _Avoid_: partial Session, page, viewport.
 
+**Edge**:
+A place in the Transcript where Turns are not in the Window, marked by a line. Nearing it loads the Turns beside it; the line says while they load, or why they did not, and the next scroll tries again.
+_Avoid_: page break, placeholder.
+
 **Agent Link**:
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 

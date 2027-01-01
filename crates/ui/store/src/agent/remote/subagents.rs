@@ -106,7 +106,7 @@ impl Remote {
         }
         if self.child(id).is_some() {
             if self.connection.reaches_daemon() {
-                self.pull(id);
+                self.open_up(id);
             }
             return;
         }

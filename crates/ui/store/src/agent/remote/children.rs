@@ -15,7 +15,6 @@ use miso_client::{ListedState, ListedSubagent, Update, Window};
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::{ContextBreakdown, DelegationMetadata, LiveChange, RunOutcome};
 use std::sync::Arc;
-use std::time::Instant;
 use uuid::Uuid;
 
 impl Remote {
@@ -117,7 +116,7 @@ impl Remote {
         let Ok(update) = SessionUpdate::try_from(update) else {
             return;
         };
-        let now = Instant::now();
+        let now = self.now;
         // One whose Window is on the way takes it there alone: one still held may have missed a
         // gap, and stays as it was until the load replaces it.
         if let Some(Pull {
@@ -177,7 +176,7 @@ impl Remote {
         self.settle_by_root(id);
         self.publish_copy(id);
         self.update_subagent(id, |entry| entry.fetch = Fetch::Idle);
-        self.pull(id);
+        self.open_up(id);
     }
 
     /// Settles the Window of child `id` with the root's outcome, when the root has ended the

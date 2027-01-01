@@ -81,12 +81,21 @@ impl Results {
     /// with its count.
     pub fn merge(&mut self, now: &Excerpt, outside: &[(EntryKey, usize)]) {
         let mut listed: HashMap<TurnId, Vec<Hit>> = HashMap::new();
+        // The matches of turns not held, by the turn held that the Daemon lists before each.
+        let held: HashSet<TurnId> = now.turns().iter().map(|turn| turn.id()).collect();
+        let mut unheld: HashMap<Option<TurnId>, Vec<Hit>> = HashMap::new();
+        let mut newer = None;
         for found in &self.found.matches {
             let key = EntryKey::Turn {
                 turn: found.turn_id,
                 item: found.item_id,
             };
-            let turn = listed.entry(found.turn_id).or_default();
+            let turn = if held.contains(&found.turn_id) {
+                newer = Some(found.turn_id);
+                listed.entry(found.turn_id).or_default()
+            } else {
+                unheld.entry(newer).or_default()
+            };
             turn.push((key, found.occurrence));
         }
         let mut total = self.found.total;
@@ -100,16 +109,23 @@ impl Results {
             |&(key, count): &(EntryKey, usize)| (0..count).rev().map(move |nth| (key, nth));
         total += outside.iter().map(|(_, count)| count).sum::<usize>();
         hits.extend(newest.into_iter().flat_map(spread));
-        for turn in now.turns().iter().rev() {
+        hits.extend(unheld.remove(&None).into_iter().flatten());
+        // Turns from the first that was live when asked: those loaded since come before it.
+        let live_from = now
+            .turns()
+            .iter()
+            .position(|turn| self.live_end.contains(&turn.id()))
+            .unwrap_or(now.turns().len());
+        for (at, turn) in now.turns().iter().enumerate().rev() {
             let id = turn.id();
             let daemon = listed.remove(&id).unwrap_or_default();
             let settled = !self.live_end.contains(&id)
-                && self
-                    .asked
-                    .get(&id)
-                    .is_some_and(|asked| Arc::ptr_eq(asked, turn) || asked == turn);
+                && self.asked.get(&id).map_or(at < live_from, |asked| {
+                    Arc::ptr_eq(asked, turn) || asked == turn
+                });
             if settled {
                 hits.extend(daemon);
+                hits.extend(unheld.remove(&Some(id)).into_iter().flatten());
                 continue;
             }
             let counted = match self.counted.remove(&id) {
@@ -119,17 +135,8 @@ impl Results {
             total = total.saturating_sub(daemon.len()) + counted.total;
             hits.extend_from_slice(&counted.hits);
             self.counted.insert(id, (Arc::clone(turn), counted));
+            hits.extend(unheld.remove(&Some(id)).into_iter().flatten());
         }
-        // Turns the UI does not hold, which are older than those it does.
-        hits.extend(self.found.matches.iter().filter_map(|found| {
-            let key = EntryKey::Turn {
-                turn: found.turn_id,
-                item: found.item_id,
-            };
-            listed
-                .contains_key(&found.turn_id)
-                .then_some((key, found.occurrence))
-        }));
         hits.extend(oldest.into_iter().flat_map(spread));
         hits.truncate(MAX_MATCHES);
         self.hits = hits;

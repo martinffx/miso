@@ -2,6 +2,9 @@
 //! held. It is not a Session and cannot be made into one, so what needs all the turns cannot take
 //! it. A whole Session reads as a Window that misses nothing.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use super::{
@@ -15,24 +18,25 @@ use crate::turn::{SessionTurn, SessionTurns, is_settled_delegation};
 #[derive(Debug, Clone, Default)]
 pub struct Excerpt {
     held: Session,
-    missing_before: bool,
+    /// The held turns with turns that are not held just before them.
+    gaps: Arc<BTreeSet<TurnId>>,
 }
 
 impl From<Session> for Excerpt {
     fn from(held: Session) -> Self {
-        Self::new(held, false)
+        Self::new(held, Arc::default())
     }
 }
 
 impl From<&Session> for Excerpt {
     fn from(held: &Session) -> Self {
-        Self::new(held.clone(), false)
+        Self::new(held.clone(), Arc::default())
     }
 }
 
 impl Same for Excerpt {
     fn same(&self, other: &Self) -> bool {
-        self.missing_before == other.missing_before && self.held.same(&other.held)
+        self.gaps == other.gaps && self.held.same(&other.held)
     }
 }
 
@@ -45,22 +49,28 @@ impl Excerpt {
 }
 
 impl Excerpt {
-    /// `held` is the state with the turns held; `missing_before` says the Session has turns
-    /// before the first of them.
-    pub fn new(held: Session, missing_before: bool) -> Self {
-        Self {
-            held,
-            missing_before,
-        }
+    /// `held` is the state with the turns held; `gaps` those of them that the Session has turns
+    /// just before which are not held.
+    pub fn new(held: Session, gaps: Arc<BTreeSet<TurnId>>) -> Self {
+        Self { held, gaps }
     }
 
-    /// The turns held, in order. The Session has more before them when `missing_before` says so.
+    /// The turns held, in order. Turns are missing where `gap_before` says.
     pub fn turns(&self) -> &Turns {
         self.held.turns()
     }
 
+    /// Whether the Session has turns before the first one held.
     pub fn missing_before(&self) -> bool {
-        self.missing_before
+        self.held
+            .turns()
+            .front()
+            .is_some_and(|turn| self.gap_before(turn.id()))
+    }
+
+    /// Whether the Session has turns that are not held just before held turn `turn`.
+    pub fn gap_before(&self, turn: TurnId) -> bool {
+        self.gaps.contains(&turn)
     }
 
     pub fn id(&self) -> Uuid {
@@ -121,7 +131,7 @@ impl Excerpt {
 
     /// Whether this is a root with no turn at all, which has no Session Log.
     pub fn is_root_without_turns(&self) -> bool {
-        !self.missing_before && self.held.is_root_without_turns()
+        !self.missing_before() && self.held.is_root_without_turns()
     }
 
     // What the live end says, which a Window always holds.

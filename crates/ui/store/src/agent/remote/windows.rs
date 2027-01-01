@@ -31,7 +31,8 @@ pub(super) struct Attaching {
 }
 
 /// What `window` still lacks: the live end, then the turn the view is at (`anchor`), then, for a
-/// Session the user looks at (`full`), the turns it opens with.
+/// Session the user looks at (`full`), the turns it opens with. Other turns are asked for as the
+/// view nears them (`edges.rs`).
 fn wanted(window: &Window, full: bool, anchor: Option<TurnId>) -> Option<TurnRange> {
     if let Some(range) = window.missing() {
         return Some(range);
@@ -40,15 +41,6 @@ fn wanted(window: &Window, full: bool, anchor: Option<TurnId>) -> Option<TurnRan
     if let Some(turn) = anchor.filter(|turn| held.iter().all(|held| held.id() != *turn)) {
         let n = OPENING_TURNS;
         return Some(TurnRange::Around { n, turn });
-    }
-    // The turns around the view are joined to the live end: nothing draws a gap between them.
-    let gap = held
-        .iter()
-        .skip(1)
-        .filter(|turn| window.gap_before(turn.id()));
-    if let Some(turn) = gap.last() {
-        let n = NonZeroUsize::MAX;
-        return Some(TurnRange::Before { n, turn: turn.id() });
     }
     let turn = held.front()?.id();
     let n = NonZeroUsize::new(OPENING_TURNS.get().saturating_sub(held.len()))?;
@@ -94,12 +86,21 @@ impl Remote {
         sent
     }
 
-    /// Asks for what the Window held of Session `id` lacks, unless a call is out for it.
+    /// Asks for the live end of Session `id` when the Window held lacks some of it.
     pub(super) fn pull(&mut self, id: Uuid) {
+        self.fill(id, false);
+    }
+
+    /// As `pull`, and for a Session the user looks at also for the turns it opens with.
+    pub(super) fn open_up(&mut self, id: Uuid) {
+        let full = id == self.root || self.viewed == Some(id) || self.chosen == Some(id);
+        self.fill(id, full);
+    }
+
+    fn fill(&mut self, id: Uuid, full: bool) {
         if self.pulls.contains_key(&id) {
             return;
         }
-        let full = id == self.root || self.viewed == Some(id) || self.chosen == Some(id);
         let window = if id == self.root {
             Some(&self.window)
         } else {
@@ -142,7 +143,7 @@ impl Remote {
             into: Target::Replacing(Some(window)),
             ..
         }) = self.pulls.get_mut(&root)
-            && let Err(error) = window.apply(&update, Instant::now())
+            && let Err(error) = window.apply(&update, self.now)
         {
             tracing::warn!(%error, "an update did not fold; attaching again");
             self.attach();
@@ -158,13 +159,16 @@ impl Remote {
 
     /// The Daemon answered `turns` call `id`, about the root or a Subagent.
     pub(super) fn turns_answered(&mut self, id: RequestId, reply: TurnsReply) {
+        let Some(reply) = self.edge_answered(id, reply) else {
+            return;
+        };
         let Some(session_id) = self.asked(id) else {
             return;
         };
         let Some(Pull { range, into, .. }) = self.pulls.remove(&session_id) else {
             return;
         };
-        let now = Instant::now();
+        let now = self.now;
         match into {
             Target::Held => self.filled(session_id, range, reply),
             Target::Replacing(window) => {
@@ -195,15 +199,30 @@ impl Remote {
 
     /// Takes a reply into the Window held.
     fn filled(&mut self, session_id: Uuid, range: TurnRange, reply: TurnsReply) {
+        if !self.load_into(session_id, range, reply) {
+            let n = OPENING_TURNS;
+            self.ask_turns(session_id, TurnRange::Last { n }, Target::Held);
+        } else if !self.pulls.contains_key(&session_id) {
+            self.open_up(session_id);
+        }
+    }
+
+    /// Loads a reply into the Window held, and says whether it found its place (`loaded`).
+    pub(super) fn load_into(
+        &mut self,
+        session_id: Uuid,
+        range: TurnRange,
+        reply: TurnsReply,
+    ) -> bool {
         let root = session_id == self.root;
         let window = if root {
             Some(&mut self.window)
         } else {
             self.windows.get_mut(&session_id)
         };
-        let Some(window) = window else { return };
+        let Some(window) = window else { return true };
         let report = window.live().context_breakdown().cloned();
-        let placed = window.loaded(range, reply, Instant::now());
+        let placed = window.loaded(range, reply, self.now);
         if root {
             restore_settings(window);
             if let Some(error) = &self.local_error {
@@ -216,12 +235,7 @@ impl Remote {
             self.settle_by_root(session_id);
             self.publish_copy(session_id);
         }
-        if !placed {
-            let n = OPENING_TURNS;
-            self.ask_turns(session_id, TurnRange::Last { n }, Target::Held);
-        } else if !self.pulls.contains_key(&session_id) {
-            self.pull(session_id);
-        }
+        placed
     }
 
     /// A Window that holds what is needed of it takes its place.
@@ -248,6 +262,7 @@ impl Remote {
         }
         let listed = std::mem::take(&mut attached.subagents);
         self.pulls.clear();
+        self.clear_edges();
         self.attaching = None;
         let running = self.list_subagents(listed);
         self.root = window.id();
@@ -260,11 +275,14 @@ impl Remote {
         for id in running {
             self.ask_opening(id);
         }
-        self.pull(self.root);
+        self.open_up(self.root);
     }
 
     /// The Daemon refused call `id`; whether it was a `turns` call, which is then dealt with.
     pub(super) fn turns_refused(&mut self, id: RequestId, error: &RpcError) -> bool {
+        if self.edge_refused(id, error) {
+            return true;
+        }
         let Some(session_id) = self.asked(id) else {
             return false;
         };

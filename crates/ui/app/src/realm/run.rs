@@ -180,7 +180,8 @@ impl<T: MisoTerminal> Runtime<T> {
         let ended = self.now();
         clipboard::deliver(&self.clipboard, self.terminal.as_mut(), &self.ui, ended);
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
-        self.agent.borrow_mut().drain_inbound();
+        let now = self.now();
+        self.agent.borrow_mut().drain_at(now);
         let reloaded = self.agent.borrow_mut().take_reloaded();
         if let Some(reloaded) = reloaded {
             self.apply_reload(reloaded);

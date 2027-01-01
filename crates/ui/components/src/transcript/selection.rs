@@ -12,6 +12,7 @@ use super::cache::{TranscriptCache, TranscriptProps};
 use super::position::{EntryKey, Placed, Position, TranscriptLayout};
 use super::text::TextLayout;
 use crate::markdown::copy::{markdown, plain_text};
+use miso_core::types::TurnId;
 use ratatui::layout::Rect;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -192,7 +193,7 @@ impl Selection {
         let mut lines = Vec::new();
         for index in span.start.entry..=span.end.entry {
             let Placed { entry, gap, .. } = &layout.entries()[index];
-            if entry.layout.rows().is_empty() {
+            if entry.layout.rows().is_empty() || matches!(entry.key, EntryKey::Gap(_)) {
                 continue;
             }
             let joins = !lines.is_empty();
@@ -214,6 +215,18 @@ impl Selection {
             text: trimmed(plain_text(&lines))?,
             markdown: markdown(&lines).and_then(trimmed),
         })
+    }
+
+    /// The turns with text selected.
+    pub fn turns(&self, cache: &mut TranscriptCache) -> Vec<TurnId> {
+        let layout = self.lay_out(cache);
+        let Some(span) = self.span(layout) else {
+            return Vec::new();
+        };
+        layout.entries()[span.start.entry..=span.end.entry]
+            .iter()
+            .filter_map(|placed| placed.entry.key.turn())
+            .collect()
     }
 
     /// What is selected, `None` once the entry of an end is gone.

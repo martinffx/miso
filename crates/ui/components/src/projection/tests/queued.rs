@@ -200,6 +200,7 @@ fn the_transcript_redraws_the_hint_when_the_turn_or_the_key_changes() {
             clock_secs: None,
             thinking_clock_secs: None,
             send_key: key.map(std::sync::Arc::from),
+            edges: Default::default(),
         });
         hints(&text(&rows)).join("")
     };

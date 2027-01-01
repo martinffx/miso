@@ -272,6 +272,8 @@ impl Search {
         let overlap = overlap(&self.folded);
         self.entries = placed
             .iter()
+            // A gap's line is not the Session's text.
+            .filter(|placed| !matches!(placed.entry.key, EntryKey::Gap(_)))
             .map(|placed| {
                 let (key, layout) = (placed.entry.key, &placed.entry.layout);
                 match old.remove(&key) {

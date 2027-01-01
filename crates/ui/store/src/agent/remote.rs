@@ -41,6 +41,7 @@ use miso_core::replica::NeedsAttach;
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::event::{Rejection, SessionField};
 use miso_core::types::{CallSettings, Excerpt, LiveChange, RestoredUserTurn, SessionKind, TurnId};
+use miso_core::view_state::EdgeLoad;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::num::NonZeroUsize;
@@ -50,6 +51,7 @@ use uuid::Uuid;
 
 mod asks;
 mod children;
+mod edges;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 mod find;
@@ -177,6 +179,12 @@ pub(super) struct Remote {
     attaching: Option<Attaching>,
     /// The `turns` calls that are out, by the Session each is about.
     pulls: HashMap<Uuid, Pull>,
+    /// The turns asked for at the edges of what is held (`edges.rs`).
+    edges: edges::Edges,
+    /// The turns the view has in use, which are not dropped.
+    in_use: Vec<(Uuid, TurnId)>,
+    /// The time of the frame, which dates the use of turns.
+    now: Instant,
     /// The turn at the top of the view, while it is held.
     anchor: Option<TurnId>,
     /// The error the store itself shows on the root, which a reply's state does not carry.
@@ -242,6 +250,9 @@ impl Remote {
             recovery: Recovery::Following,
             attaching: None,
             pulls: HashMap::new(),
+            edges: edges::Edges::default(),
+            in_use: Vec::new(),
+            now: Instant::now(),
             anchor: None,
             local_error: None,
             files: Files::Idle,
@@ -344,11 +355,13 @@ impl Remote {
     /// Folds everything that arrived into the copy and republishes it. A stop or a lost
     /// connection ends the batch: what follows in it belonged to the dead connection, an EOF on
     /// the socket included, and nothing more is read from one either.
-    pub(super) fn drain(&mut self) {
+    pub(super) fn drain(&mut self, now: Instant) {
+        self.now = now;
         self.fold_arrived();
         // What was asked for while folding, as the turns an `attach` does not hold, may have been
         // answered already.
         self.fold_arrived();
+        self.drop_unused();
     }
 
     fn fold_arrived(&mut self) {
@@ -596,7 +609,7 @@ impl Remote {
     fn fold(&mut self, update: &SessionUpdate) -> Result<(), NeedsAttach> {
         let before = self.window.clone();
         let committed = matches!(update, SessionUpdate::Committed(_));
-        self.window.apply(update, Instant::now())?;
+        self.window.apply(update, self.now)?;
         if committed && !self.window.same(&before) {
             let added: Vec<TurnId> = pending_ids(&self.window)
                 .filter(|id| !pending_ids(&before).any(|held| held == *id))
@@ -641,6 +654,7 @@ impl Remote {
         self.abandon_git();
         self.abandon_files();
         self.abandon_find();
+        self.abandon_edges("the daemon connection was lost");
         self.abandon_subagents("the daemon connection was lost");
         self.pulls.clear();
         // Dropping the senders settles every pending request as failed.
@@ -674,7 +688,12 @@ impl AgentStore {
     /// Folds what the Daemon sent since the last frame into the copy: the Runtime calls it once
     /// per frame, before it observes the Agent.
     pub fn drain_inbound(&mut self) {
-        self.remote.drain();
+        self.drain_at(Instant::now());
+    }
+
+    /// As `drain_inbound`, at the frame's time `now`: turns not used for the TTL are dropped.
+    pub fn drain_at(&mut self, now: Instant) {
+        self.remote.drain(now);
         // A stop the Daemon announced hides its Waiting Sessions at once: nothing could answer
         // one, and a prompt with the keys would hold the user out of the Composer until the next
         // frame pinned the root.

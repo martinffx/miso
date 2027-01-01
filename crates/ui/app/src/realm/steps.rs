@@ -248,7 +248,7 @@ fn request_subagents(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
     agent.view_from(match position {
         Position::Reading(anchor) => match anchor.entry {
             EntryKey::Turn { turn, .. } | EntryKey::WorkGroup { turn, .. } => Some(turn),
-            EntryKey::Banner | EntryKey::Assignment | EntryKey::Error => None,
+            EntryKey::Banner | EntryKey::Assignment | EntryKey::Error | EntryKey::Gap(_) => None,
         },
         Position::Latest => None,
     });

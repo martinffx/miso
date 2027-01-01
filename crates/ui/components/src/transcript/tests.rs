@@ -194,6 +194,7 @@ impl View {
             clock_secs: self.clock_secs,
             thinking_clock_secs: self.thinking_clock_secs,
             send_key: None,
+            edges: Default::default(),
         }
     }
 
@@ -956,6 +957,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
         thinking_clock_secs: None,
         opened: Some(Arc::default()),
         send_key: None,
+        edges: Default::default(),
     });
 
     assert_eq!(rows.len(), 70_001);
