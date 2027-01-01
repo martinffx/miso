@@ -229,7 +229,7 @@ The answers and per-answer notes the user has entered in a Question Prompt befor
 _Avoid_: Tool Answer, User Item, durable history.
 
 **File Reference**:
-A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, listing Agents above files; frecency orders each group of files, and Picks lead them under an empty query. Submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
+A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. Submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
 Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.
 _Avoid_: User Item, attachment, Provider file part.
 
@@ -310,7 +310,7 @@ A space after `/plan` or the name of a Skill, typed or previewed, accepts it: th
 _Avoid_: Persistent menu, transcript view.
 
 **File Reference Picker**:
-The Composer Picker opened by `@` that lists Agents, then files, and inserts the chosen one as an Agent Reference or File Reference. Every move of the highlight previews the row in the draft; Shift+Tab previews the previous one. Tab accepts an only match, extends the typed query to the start its best matches share, and otherwise previews a row, then each next one; while files are still being scanned it only previews Agents. Over a preview, a space accepts the row, a typed character or Backspace edits the typed query, Esc puts that query back, and any other edit keeps the draft and closes the picker, which is a Pick of the row. While the draft shows the query, a space is part of it.
+The Composer Picker opened by `@` that lists Agents, then files, and inserts the chosen one as an Agent Reference or File Reference. Files are ordered by how they match the typed query, frecency orders each group, and Picks lead an empty query. Every move of the highlight previews the row in the draft; Shift+Tab previews the previous one. Tab accepts an only match, extends the typed query to the start its best matches share, and otherwise previews a row, then each next one; while files are still being scanned it only previews Agents. Over a preview, a space accepts the row, a typed character or Backspace edits the typed query, Esc puts that query back, and any other edit keeps the draft and closes the picker, which is a Pick of the row. While the draft shows the query, a space is part of it.
 _Avoid_: File browser, autocomplete.
 
 **Help Menu**:

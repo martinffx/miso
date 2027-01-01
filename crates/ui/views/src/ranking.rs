@@ -72,27 +72,30 @@ pub(crate) fn rank<'a>(
     matches.into_iter().map(|found| found.index).collect()
 }
 
-/// The parts of `name` that `query` matched, as whole graphemes in byte ranges, in order and
+/// Finds the parts of a name that `query` matched, as whole graphemes in byte ranges, in order and
 /// apart. A word the name contains is where it starts a word, if it does anywhere; one with gaps is
-/// where the matcher finds it.
-pub(crate) fn matched(query: &str, name: &str) -> Vec<Range<usize>> {
-    let mut buf = Vec::new();
-    let text = Utf32Str::new(name, &mut buf);
+/// where the matcher finds it. One marker serves every row of a list.
+pub(crate) fn marker(query: &str) -> impl FnMut(&str) -> Vec<Range<usize>> {
+    let words: Vec<Word> = query.split_whitespace().map(Word::new).collect();
     let mut matcher = matcher();
-    let mut found = Vec::new();
-    for word in query.split_whitespace().map(Word::new) {
-        let starts = || (0..text.len()).filter(|&start| word.is_at(text, start));
-        match starts()
-            .find(|&start| starts_word(text, start))
-            .or_else(|| starts().next())
-        {
-            Some(start) => found.extend((start..start + word.len()).map(|at| at as u32)),
-            None => {
-                word.atom.indices(text, &mut matcher, &mut found);
+    let mut buf = Vec::new();
+    move |name| {
+        let text = Utf32Str::new(name, &mut buf);
+        let mut found = Vec::new();
+        for word in &words {
+            let starts = || (0..text.len()).filter(|&start| word.is_at(text, start));
+            match starts()
+                .find(|&start| starts_word(text, start))
+                .or_else(|| starts().next())
+            {
+                Some(start) => found.extend((start..start + word.len()).map(|at| at as u32)),
+                None => {
+                    word.atom.indices(text, &mut matcher, &mut found);
+                }
             }
         }
+        byte_ranges(name, text, found)
     }
-    byte_ranges(name, text, found)
 }
 
 /// The matcher's positions in `text`, which was made from `name`, as byte ranges of `name`.

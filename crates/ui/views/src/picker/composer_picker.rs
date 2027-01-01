@@ -4,7 +4,7 @@
 
 use super::complete::{Completion, Draft, Lone, Search, complete};
 use super::{Open, Picker};
-use crate::ranking::{Row, matched, rank};
+use crate::ranking::{Row, marker, rank};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
@@ -104,11 +104,12 @@ fn command_rows(catalog: &[PickerItem], query: &str, scores: &Scores) -> PickerS
         described.sort_by(|a, b| scores.of(&b.value).total_cmp(&scores.of(&a.value)));
         described
     } else {
+        let mut marks = marker(query);
         let marked = |at: usize| {
             let mut item = catalog[at].clone();
             // The label is the name behind a `/`, and then any argument hint.
             let slash = '/'.len_utf8();
-            item.marks = matched(query, &item.value)
+            item.marks = marks(&item.value)
                 .into_iter()
                 .map(|range| range.start + slash..range.end + slash)
                 .collect();
@@ -326,6 +327,12 @@ impl Picker {
         {
             self.record_command_pick(row);
         }
+        // The typed space and the one that starts the draft behind it are one too many.
+        if let Some(token) = typed.strip_suffix(' ')
+            && picker.rest.starts_with(char::is_whitespace)
+        {
+            self.insert_command(token, &picker.rest);
+        }
     }
 
     /// Accepts the previewed row as a space does: the name, one space, then what followed the
@@ -337,12 +344,8 @@ impl Picker {
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
         if let Some(row) = picker.state.selected_item() {
             self.record_command_pick(row);
-            // What follows the command may bring the space itself.
-            let space = if picker.rest.starts_with(char::is_whitespace) {
-                ""
-            } else {
-                " "
-            };
+            // Ahead of other text the insert puts the space in itself.
+            let space = if picker.rest.is_empty() { " " } else { "" };
             self.insert_command(&format!("/{}{space}", row.value), &picker.rest);
         }
     }

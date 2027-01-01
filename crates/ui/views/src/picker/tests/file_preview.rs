@@ -174,6 +174,45 @@ fn a_space_over_a_preview_accepts_it_once() {
     assert_eq!(picked(dir.path(), "b.rs"), picked_once());
 }
 
+#[test]
+fn a_space_over_a_preview_leaves_one_space_before_the_text_after_it() {
+    for (after, expected) in [
+        (" now", "see @a.rs now"),
+        ("\tnow", "see @a.rs\tnow"),
+        ("\nbelow", "see @a.rs \nbelow"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fixture = previewing(dir.path(), false);
+        fixture.opens_between("see ", after);
+        fixture.finds(&["a.rs"]);
+        fixture.down();
+
+        fixture.types_at_cursor(" ");
+
+        assert_eq!(fixture.draft(), expected);
+        assert_eq!(fixture.cursor(), 10, "{after:?}");
+        assert!(!fixture.is_open(), "{after:?}");
+    }
+}
+
+#[test]
+fn a_prompt_taking_the_screen_puts_the_typed_query_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = previewing(dir.path(), false);
+    fixture.opens_files_after("open ");
+    fixture.finds(&["a.rs", "b.rs"]);
+    fixture.down();
+
+    // What the Frame Step for a prompt asks of the Picker.
+    fixture.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+    fixture.event();
+
+    assert_eq!(fixture.draft(), "open @");
+    assert_eq!(fixture.cursor(), 6);
+    assert!(!fixture.is_open());
+    assert!(!dir.path().join("file-picks.json").exists());
+}
+
 /// The score of a file picked once just now.
 fn picked_once() -> f64 {
     let dir = tempfile::tempdir().unwrap();

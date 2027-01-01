@@ -5,12 +5,12 @@
 use super::complete::{Completion, Draft, Lone, Search, complete};
 use super::composer_picker::{SingleEdit, separator, single_edit};
 use super::{Open, Picker};
-use crate::file_reference::{FileReference, matching_file_references, rank_file_references};
-use crate::ranking::matched;
+use crate::file_reference::{
+    FileReference, file_items, matching_agents, matching_file_references, reference_token,
+};
 use crate::slash::{PickerItem, PickerState};
 use chrono::Utc;
-use miso_core::definitions::{AgentCatalog, AgentDefinition};
-use miso_core::file_path::is_agent_reference;
+use miso_core::definitions::AgentCatalog;
 use miso_core::frecency::Scores;
 use miso_core::input_limits::input_fits;
 use miso_ui_store::ComposerStore;
@@ -60,66 +60,12 @@ enum Edited {
     Closes(Option<PickerItem>),
 }
 
-/// The Agents `query` names. `./query` names a file only.
-fn matching_agents<'a>(
-    catalog: Option<&'a AgentCatalog>,
-    query: &str,
-) -> impl Iterator<Item = &'a AgentDefinition> {
-    let wanted = query.to_lowercase();
-    let files_only = query.starts_with("./");
-    catalog
-        .into_iter()
-        .flat_map(|catalog| catalog.definitions())
-        .filter(move |agent| !files_only && agent.name.to_lowercase().contains(&wanted))
-}
-
-/// Agents first, then files, as the `@` token ranks them. `./query` names a file only.
-pub(super) fn file_items(
-    references: &[FileReference],
-    catalog: Option<&AgentCatalog>,
-    query: &str,
-    scores: &Scores,
-) -> Vec<PickerItem> {
-    let mut ranked = matching_agents(catalog, query)
-        .map(|agent| {
-            let mut item = PickerItem::new(&agent.name, &agent.name, "agent");
-            item.agent_badge = Some((agent.name.clone(), agent.color));
-            item
-        })
-        .collect::<Vec<_>>();
-    let path_query = query.strip_prefix("./").unwrap_or(query);
-    ranked.extend(
-        rank_file_references(references, path_query, scores)
-            .into_iter()
-            .map(|file| {
-                let value = if is_agent_reference(&file.path, catalog) {
-                    format!("./{}", file.path)
-                } else {
-                    file.path.clone()
-                };
-                let mut item = PickerItem::new(value, file.path, "file");
-                item.marks = matched(path_query, &item.label);
-                item
-            }),
-    );
-    ranked
-}
-
-/// How a path is written after the `@`: quoted when a terminator would end the token early.
-pub(super) fn reference_token(path: &str) -> String {
-    let needs_quotes = path.chars().any(|character| {
-        character.is_whitespace()
-            || matches!(character, ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
-    }) && !path.contains('"');
-    if needs_quotes {
-        format!("@\"{path}\"")
-    } else {
-        format!("@{path}")
-    }
-}
-
 /// The value of the row that stands for a search still running: nothing to preview or pick.
 const NO_VALUE: &str = "";
+
+pub(super) fn is_loading(row: &PickerItem) -> bool {
+    row.value == NO_VALUE
+}
 
 /// The rows for `query`, and the loading row while more files may come.
 fn rows(
@@ -228,7 +174,7 @@ impl FilePicker {
         let Some(row) = self.state.selected_item() else {
             return;
         };
-        if row.value == NO_VALUE {
+        if is_loading(row) {
             return;
         }
         let row = row.clone();
@@ -326,6 +272,8 @@ impl FilePicker {
     /// The query is what was typed between the `@` and the cursor, without its line breaks
     /// (newlines pasted after the `@` are ignored). A draft whose `@` is gone, that the cursor
     /// has gone back past, or that changed ahead of the token, closes the picker.
+    // shortcut: restored text that begins like the draft up to the `@` reads as typing, have the
+    // Composer Store say what kind of edit it was if that is ever seen.
     fn read_query(
         &mut self,
         draft: Arc<str>,
@@ -360,8 +308,13 @@ impl FilePicker {
     /// Accepts the previewed row as a space does, which leaves the draft as Enter would.
     fn accept_previewed(&mut self, composer: &mut ComposerStore) -> Edited {
         let row = self.previewed();
-        let with = format!("{} ", self.token());
-        self.write(composer, &with, with.chars().count());
+        let token = self.token();
+        let cursor = token.chars().count() + 1;
+        // Text that already starts with a space brings the one that follows the reference.
+        let next = self.synced.chars().nth(self.owned().end);
+        let spaced = next.is_some_and(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r'));
+        let with = if spaced { token } else { format!("{token} ") };
+        self.write(composer, &with, cursor);
         self.shown = Shown::Query;
         Edited::Closes(row)
     }
@@ -369,11 +322,7 @@ impl FilePicker {
     /// Moves the highlight, passing the loading row, and shows the row it lands on.
     fn step(&mut self, composer: &mut ComposerStore, move_selection: fn(&mut PickerState)) {
         move_selection(&mut self.state);
-        if self
-            .state
-            .selected_item()
-            .is_some_and(|row| row.value == NO_VALUE)
-        {
+        if self.state.selected_item().is_some_and(is_loading) {
             move_selection(&mut self.state);
         }
         self.preview(composer);
@@ -506,11 +455,10 @@ impl Picker {
     }
 
     /// Remembers that `row` was accepted, under its workspace-relative path: the label, as the
-    /// value of a file named like an Agent is `./name`. Agents and the scanning row are not files.
+    /// value of a file named like an Agent is `./name`. Agents are not files.
     pub(super) fn record_file_pick(&self, row: &PickerItem) {
         if let Some(picks) = &self.startup.picks
             && row.agent_badge.is_none()
-            && row.value != NO_VALUE
         {
             picks.files.record(&row.label, Utc::now());
         }

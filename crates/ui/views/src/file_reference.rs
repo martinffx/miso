@@ -1,15 +1,18 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
+use miso_core::definitions::{AgentCatalog, AgentDefinition};
+use miso_core::file_path::is_agent_reference;
 pub(crate) use miso_core::file_search::FileReference;
 use miso_core::frecency::Scores;
 
-use crate::ranking::{Row, rank};
+use crate::ranking::{Row, marker, rank};
+use crate::slash::PickerItem;
 
 const MAX_RANKED_MATCHES: usize = 50;
 
 /// The best files for `query`, best first: as many as are listed.
-pub(crate) fn rank_file_references(
+fn rank_file_references(
     files: &[FileReference],
     query: &str,
     scores: &Scores,
@@ -84,6 +87,65 @@ fn basename_boost(path: &str, query: &str) -> u32 {
         5_000
     } else {
         0
+    }
+}
+
+/// The Agents `query` names. `./query` names a file only.
+pub(crate) fn matching_agents<'a>(
+    catalog: Option<&'a AgentCatalog>,
+    query: &str,
+) -> impl Iterator<Item = &'a AgentDefinition> {
+    let wanted = query.to_lowercase();
+    let files_only = query.starts_with("./");
+    catalog
+        .into_iter()
+        .flat_map(|catalog| catalog.definitions())
+        .filter(move |agent| !files_only && agent.name.to_lowercase().contains(&wanted))
+}
+
+/// Agents first, then files, as the `@` token ranks them. `./query` names a file only.
+pub(crate) fn file_items(
+    references: &[FileReference],
+    catalog: Option<&AgentCatalog>,
+    query: &str,
+    scores: &Scores,
+) -> Vec<PickerItem> {
+    let mut ranked = matching_agents(catalog, query)
+        .map(|agent| {
+            let mut item = PickerItem::new(&agent.name, &agent.name, "agent");
+            item.agent_badge = Some((agent.name.clone(), agent.color));
+            item
+        })
+        .collect::<Vec<_>>();
+    let path_query = query.strip_prefix("./").unwrap_or(query);
+    let mut marks = marker(path_query);
+    ranked.extend(
+        rank_file_references(references, path_query, scores)
+            .into_iter()
+            .map(|file| {
+                let value = if is_agent_reference(&file.path, catalog) {
+                    format!("./{}", file.path)
+                } else {
+                    file.path.clone()
+                };
+                let mut item = PickerItem::new(value, file.path, "file");
+                item.marks = marks(&item.label);
+                item
+            }),
+    );
+    ranked
+}
+
+/// How a path is written after the `@`: quoted when a terminator would end the token early.
+pub(crate) fn reference_token(path: &str) -> String {
+    let needs_quotes = path.chars().any(|character| {
+        character.is_whitespace()
+            || matches!(character, ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+    }) && !path.contains('"');
+    if needs_quotes {
+        format!("@\"{path}\"")
+    } else {
+        format!("@{path}")
     }
 }
 
