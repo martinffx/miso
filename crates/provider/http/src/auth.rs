@@ -360,6 +360,7 @@ pub async fn resolve_credentials_for_startup(
     let kind = ProviderKind::resolve(&provider, &config.providers)
         .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
     let resolved = match kind {
+        ProviderKind::Acp(_) => return Err(AuthError::UnsupportedProvider(provider.to_string())),
         ProviderKind::ClaudeAgent => ResolvedAuth::ClaudeCode,
         ProviderKind::Http(id) => {
             let definition = config
@@ -479,6 +480,19 @@ where
     resolve_credentials_for_kind(&kind, &config.providers, store, get_env)
 }
 
+#[cfg(test)]
+#[test]
+fn acp_never_requests_an_http_credential() {
+    let config: miso_core::config::Config = toml::from_str(
+        "model = 'codex/default'\n[providers.codex]\ntype = 'acp'\ncommand = 'codex-acp'",
+    )
+    .unwrap();
+    let result = resolve_credentials_for_provider(&config, &AuthStore::default(), |_| {
+        panic!("credential lookup for ACP")
+    });
+    assert!(matches!(result, Err(AuthError::UnsupportedProvider(id)) if id == "codex"));
+}
+
 /// Resolves the credential of one Provider Profile; `kind` came from `ProviderKind::resolve`
 /// against `table`.
 pub(crate) fn resolve_credentials_for_kind<F>(
@@ -491,6 +505,7 @@ where
     F: FnMut(&str) -> Option<String>,
 {
     match kind {
+        ProviderKind::Acp(_) => Err(AuthError::UnsupportedProvider(kind.id().to_string())),
         ProviderKind::ClaudeAgent => Ok(ResolvedAuth::ClaudeCode),
         ProviderKind::Http(provider) => {
             let definition = table

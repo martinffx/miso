@@ -16,12 +16,16 @@ _Avoid_: Custom provider key, profile identifier.
 The URL, Endpoint, credential, models.dev mapping, extra models and request overrides of a Provider Profile. A built-in profile's definition also names the behaviour config cannot express: OAuth login, billed-cost reporting and Decisions.
 _Avoid_: backend config.
 
+**ACP Profile**:
+A Provider Profile that names a user-configured executable and its literal arguments for the Agent Client Protocol. The agent manages its own login and selects its own model when the Model ID ends in `/default`.
+_Avoid_: HTTP Provider Definition, editor connection.
+
 **Provider Kind**:
-How Miso reaches a Provider Profile: over an HTTP API, from a Provider Definition in the Provider Table, or by driving a local agent process, as `claude-agent` does. Each Provider Profile has exactly one Provider Kind, resolved from its name in one place.
+How Miso reaches a Provider Profile. Each profile uses one of HTTP, Claude Code or the Agent Client Protocol.
 _Avoid_: Provider type, provider enum.
 
 **Provider Table**:
-The HTTP Provider Profiles and their Provider Definitions a Miso build knows: the built-in profiles and every configured profile, with any URL Override applied. `claude-agent` is not in it.
+The built-in and configured HTTP profiles with their URL Overrides, together with the user's ACP Profiles. Miso recognizes `claude-agent` separately.
 _Avoid_: Provider registry, provider enum.
 
 **models.dev Mapping**:

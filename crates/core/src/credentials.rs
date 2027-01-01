@@ -6,7 +6,11 @@ use crate::config::CLAUDE_AGENT_PROVIDER;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CredentialStatus {
     Available,
-    Missing { hint: String },
+    Missing {
+        hint: String,
+    },
+    /// The external agent checks its own account when Miso starts it.
+    CliManaged,
 }
 
 /// What a consumer does with a `CredentialStatus`: the one rule for every Provider Profile.
@@ -22,6 +26,7 @@ pub enum Readiness<'a> {
 impl CredentialStatus {
     pub fn readiness(&self, provider: &str) -> Readiness<'_> {
         match (provider == CLAUDE_AGENT_PROVIDER, self) {
+            (_, Self::CliManaged) => Readiness::Unchecked("Sign-in managed by the CLI"),
             (true, Self::Available) => Readiness::Unchecked("Claude Code found"),
             (true, Self::Missing { hint }) => Readiness::Unchecked(hint),
             (false, Self::Available) => Readiness::Ready,
