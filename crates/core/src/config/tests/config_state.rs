@@ -99,6 +99,7 @@ fn saved_defaults_ignore_env_overrides() {
             verbosity: Verbosity::Normal,
             cursor: CursorStyle::default(),
             flush_on_exit: false,
+            update: SelfUpdateSetting::default(),
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
             project_servers: Default::default(),

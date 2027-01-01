@@ -64,6 +64,12 @@ pub(super) fn general_rows(
             on_off_name(saved.cursor.blink),
             None,
         ),
+        setting(
+            SettingKey::SelfUpdate,
+            "update",
+            saved.update.as_str(),
+            None,
+        ),
     ]
 }
 

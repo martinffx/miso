@@ -16,6 +16,7 @@ mod project_servers;
 mod provider_kind;
 mod providers;
 mod sandbox;
+mod self_update;
 mod settings;
 mod spinner_verbs;
 mod theme_name;
@@ -34,6 +35,7 @@ pub use providers::{
     ProviderIdError, ProviderTable,
 };
 pub use sandbox::SandboxMode;
+pub use self_update::SelfUpdateSetting;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 use settings::{default_cursor_blink, read_cursor_shape};
 pub use spinner_verbs::SpinnerVerbs;
@@ -360,6 +362,9 @@ struct RawConfig {
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "flush_on_exit")]
     _flush_on_exit: bool,
+    /// Accepted and type-checked here; read through Saved Defaults.
+    #[serde(default, rename = "update", deserialize_with = "self_update::read")]
+    _update: SelfUpdateSetting,
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "sandbox")]
     _sandbox: sandbox::RawSandbox,

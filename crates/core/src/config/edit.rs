@@ -293,6 +293,7 @@ pub(super) fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::Cursor(shape) => assign(root, "cursor", shape.as_str()),
         Setting::CursorBlink(blinks) => assign(root, "cursor_blink", *blinks),
         Setting::FlushOnExit(enabled) => assign(root, "flush_on_exit", *enabled),
+        Setting::SelfUpdate(v) => assign(root, "update", v.as_str()),
         Setting::SandboxMode(mode) => assign_in(root, &["sandbox"], "mode", mode.as_str())?,
         Setting::ProjectTrust(key, trust) => {
             assign_in_project(root, key, "trust", trust.as_str())?;

@@ -32,6 +32,10 @@ _Avoid_: Version, release.
 How a running Miso was made: a release build, published by Miso's release for one platform, or a source build, made by anyone else.
 _Avoid_: Build Id (which names one build's version and commit).
 
+**Self-Update**:
+Miso replacing its own binary with a newer release and moving onto it. The user chooses whether that happens without asking, after asking, or not at all.
+_Avoid_: Update on its own in code (that is a Session Update).
+
 **Runtime Directory**:
 The private per-user directory where the Daemon keeps its socket and Instance Lock.
 _Avoid_: State directory, temp directory.

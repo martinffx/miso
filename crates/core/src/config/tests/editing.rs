@@ -49,6 +49,10 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
         (Setting::FlushOnExit(true), "flush_on_exit = true"),
         (Setting::FlushOnExit(false), "flush_on_exit = false"),
         (
+            Setting::SelfUpdate(SelfUpdateSetting::Off),
+            "update = \"off\"",
+        ),
+        (
             Setting::SandboxMode(SandboxMode::Off),
             "[sandbox]\nmode = \"off\"",
         ),
@@ -177,6 +181,7 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::Cursor(v) => assert_eq!(saved.cursor.shape, v),
             Setting::CursorBlink(v) => assert_eq!(saved.cursor.blink, v),
             Setting::FlushOnExit(v) => assert_eq!(saved.flush_on_exit, v),
+            Setting::SelfUpdate(v) => assert_eq!(saved.update, v),
             Setting::SandboxMode(v) => assert_eq!(saved.sandbox_mode, v),
             Setting::ProjectTrust(key, trust) => assert_eq!(saved.projects[&key], trust),
             Setting::ProjectServers(key, decision) => {
