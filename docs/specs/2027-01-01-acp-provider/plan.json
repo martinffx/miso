@@ -1,0 +1,988 @@
+{
+  "feature": "acp-provider",
+  "spec": "docs/specs/2027-01-01-acp-provider/design.md",
+  "goal": "Drive Codex, Antigravity and Cursor over ACP as Main or Subagents with streaming, permission decisions, cancellation, safe recovery and asynchronous delegation.",
+  "preserved_behavior": [
+    "Native providers retain stateless calls, model switching and restart continuation.",
+    "Claude Code and editor-facing miso acp keep their existing roles.",
+    "Existing HTTP configuration and Session Logs remain readable.",
+    "Miso retains permission gates, Assignment settlement and result deduplication."
+  ],
+  "delivery": [
+    {
+      "branch": "feat/acp-provider",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T7",
+        "T8",
+        "T9",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "T14"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Run an external Main",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Configure trusted ACP profiles",
+          "depends_on": [],
+          "inputs": [
+            "Design § Provider Profiles",
+            "ADR-0021 and ProviderKind::resolve"
+          ],
+          "description": "Parse type=acp, command and optional argument vector once from user config. Preserve HTTP syntax and reserved names. Resolve configured profiles through the shared resolver for both roles. Leave default to the CLI. Keep ACP out of HTTP auth and Decision Models. Record the runtime distinction and recovery trade-off in ADR-0027 and the owning glossaries.",
+          "files": {
+            "reuse": [
+              "docs/adr/0010-stateless-provider-calls.md",
+              "docs/adr/0021-providers-are-configuration.md",
+              "crates/core/src/config/edit.rs"
+            ],
+            "modify": [
+              "crates/core/src/config.rs",
+              "crates/core/src/config/providers.rs",
+              "crates/core/src/config/provider_kind.rs",
+              "crates/core/src/definitions.rs",
+              "crates/core/src/credentials.rs",
+              "crates/core/src/config/tests.rs",
+              "crates/provider/http/src/auth.rs",
+              "crates/daemon/server/src/factory.rs",
+              "CONTEXT.md",
+              "crates/provider/CONTEXT.md",
+              "crates/agent/CONTEXT.md"
+            ],
+            "create": [
+              "crates/core/src/config/acp.rs",
+              "docs/adr/0027-acp-session-runtime.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "AcpProfile",
+              "requirement": "Represent a trusted executable and literal arguments",
+              "consumers": [
+                "ProviderKind",
+                "Daemon runtime construction"
+              ]
+            },
+            {
+              "name": "RuntimeKind",
+              "requirement": "Distinguish native calls from external sessions",
+              "consumers": [
+                "Root startup",
+                "Subagent launch"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "ProviderTable and ProviderKind",
+              "gains": "Recognize ACP profiles and model defaults",
+              "why_here": "Config, definitions and pickers share this resolver. Keep executable parsing in config/acp.rs"
+            },
+            {
+              "module": "AgentCatalog",
+              "gains": "Accept pins and reject executable frontmatter",
+              "why_here": "This is the shared boundary for user and repository definitions"
+            },
+            {
+              "module": "CredentialStatus and factory",
+              "gains": "Represent CLI-managed readiness",
+              "why_here": "Pickers and startup must agree without HTTP auth"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Load codex/default, antigravity/default, cursor/default and legacy HTTP together",
+              "Reject mixed HTTP and ACP fields, empty commands, invalid args, reserved names and repository commands",
+              "Resolve pinned definitions and diagnose missing profiles"
+            ],
+            "acceptance": [
+              "Parsing launches no processes and reads no CLI credentials",
+              "Existing native resolution tests pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Bind Sessions to their runtime",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Design § Data model",
+            "SessionEvent, RawSession, StartupTarget and LiveState"
+          ],
+          "description": "Persist Native or Acp with provider and opaque conversation ID through Session events and snapshots. Carry the binding into startup before resolving defaults. Keep capabilities and pending requests live only. Preserve copy-on-write and legacy decoding. Check protocol floor per ADR-0006 and ADR-0015, keeping workspace and lockfile version aligned if raised.",
+          "files": {
+            "reuse": [
+              "crates/core/src/identity.rs",
+              "crates/agent/session/src/session_store/golden_tests.rs",
+              "crates/agent/session/src/session_store/log.rs"
+            ],
+            "modify": [
+              "crates/core/src/types.rs",
+              "crates/core/src/types/event.rs",
+              "crates/core/src/types/durable.rs",
+              "crates/core/src/types/live.rs",
+              "crates/core/src/types/event_tests.rs",
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/session/src/startup.rs",
+              "crates/agent/session/src/session_store/log_tests.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/tests.rs"
+            ],
+            "create": [
+              "crates/core/src/types/runtime.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionRuntime",
+              "requirement": "Prevent runtime changes on reopen",
+              "consumers": [
+                "Session fold",
+                "Daemon startup",
+                "Child restart"
+              ]
+            },
+            {
+              "name": "Runtime capabilities",
+              "requirement": "Publish negotiated models and available operations",
+              "consumers": [
+                "Agent dispatch",
+                "Client views"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Session and SessionEvent",
+              "gains": "Store and fold the runtime binding",
+              "why_here": "The Session owns durable identity across logs and attached replicas"
+            },
+            {
+              "module": "LiveState",
+              "gains": "Publish ephemeral capabilities",
+              "why_here": "The Feed supplies both initial and incremental state"
+            },
+            {
+              "module": "StartupTarget",
+              "gains": "Expose saved runtime",
+              "why_here": "The Daemon needs it before selecting a model"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Round-trip native and ACP root and child logs and legacy fixtures",
+              "Reject invalid bindings and rebinding. Compare snapshot and event replay",
+              "Verify peer compatibility and unchanged publications on no-op"
+            ],
+            "acceptance": [
+              "Old logs load as native",
+              "No commands, environment, credentials or pending permissions enter the binding"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Connect to a scripted ACP agent",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Design § Runtime operations",
+            "ACP SDK pinned by miso-acp"
+          ],
+          "description": "Create miso-provider-acp. Launch the configured program directly in the Session workspace with the Client Environment, negotiate ACP and create a conversation. Translate SDK types at the process boundary, check identities, support advertised model choices and close and reap reliably. Surface CLI-specific failures without sensitive output or account fallback.",
+          "files": {
+            "reuse": [
+              "crates/daemon/acp/Cargo.toml",
+              "crates/provider/claude/src/claude_agent.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "crates/core/src/lib.rs"
+            ],
+            "create": [
+              "crates/provider/acp/Cargo.toml",
+              "crates/provider/acp/src/lib.rs",
+              "crates/provider/acp/src/process.rs",
+              "crates/provider/acp/tests/client.rs",
+              "crates/provider/acp/tests/support/mod.rs",
+              "crates/core/src/acp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ACP client",
+              "requirement": "Own one external conversation and process lifecycle",
+              "consumers": [
+                "Daemon runtime factory"
+              ]
+            },
+            {
+              "name": "Typed ACP operations and updates",
+              "requirement": "Keep SDK objects private to the adapter",
+              "consumers": [
+                "Agent driver",
+                "ACP client"
+              ]
+            },
+            {
+              "name": "Scripted stdio agent",
+              "requirement": "Exercise the process boundary reproducibly",
+              "consumers": [
+                "Client lifecycle tests",
+                "Stream and permission tests"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "miso-core",
+              "gains": "Define SDK-free operation types",
+              "why_here": "Agent and provider crates share vocabulary without importing one another"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Observe literal argv, workspace, initialization, new conversation and close",
+              "Exercise missing executable, login denial, unsupported model, malformed handshake and premature exit"
+            ],
+            "acceptance": [
+              "Default makes no model override. Named selection requires advertised support",
+              "No leaked process or retry after refusal"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Start and prompt an external Main",
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "RootSpec and Host::start_root",
+            "LiveSession::last_saved and first-turn log creation"
+          ],
+          "description": "Select a per-Session runtime before native provider lookup and stored-model fallback. Give the Agent a focused external driver. Submit only new input, one prompt at a time. Save binding and in-flight work with the first persisted turn and require last_saved before each send. Keep existing logs inspectable on startup failure. Hold recovered ACP work for explicit recovery.",
+          "files": {
+            "reuse": [
+              "crates/core/src/provider/trait_def.rs",
+              "crates/agent/loop/src/agent_loop/submission.rs",
+              "crates/daemon/server/src/server/tests/sessions.rs",
+              "crates/agent/session/src/live_session.rs"
+            ],
+            "modify": [
+              "crates/daemon/server/Cargo.toml",
+              "crates/daemon/server/src/factory.rs",
+              "crates/daemon/server/src/host.rs",
+              "crates/daemon/server/src/sessions.rs",
+              "crates/agent/session/src/live_session/session_model.rs",
+              "crates/core/src/providers.rs",
+              "crates/agent/loop/src/root.rs",
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/root_close.rs",
+              "crates/daemon/server/src/sessions/tests.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/factory/runtime.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Session runtime construction",
+              "requirement": "Build isolated external connections outside the native pool",
+              "consumers": [
+                "Root startup",
+                "Child launch"
+              ]
+            },
+            {
+              "name": "ACP driver",
+              "requirement": "Own whole-prompt transitions through LiveSession",
+              "consumers": [
+                "Main",
+                "Subagents"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Daemon factory, Host and Session Registry",
+              "gains": "Select runtime using the stored binding and launch context",
+              "why_here": "Only startup knows the trusted configuration and origin. Keep construction in factory/runtime.rs"
+            },
+            {
+              "module": "Agent root and loop",
+              "gains": "Dispatch the selected driver and share close handling",
+              "why_here": "These own the LiveSession and command receiver. Keep external state out of the native loop"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Start and attach two Clients and observe one external conversation",
+              "Fail first write and verify zero prompts. Send two prompts and inspect their contents",
+              "Remove or retype a stored profile and test legacy native logs with an ACP default"
+            ],
+            "acceptance": [
+              "No external process is shared across Sessions",
+              "Failed persistence prevents submission. Native calls still use Provider::stream"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Stream external activity",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "ACP session updates",
+            "LiveDelta and durable assistant Items"
+          ],
+          "description": "Translate text, reasoning and tool progress once. Represent external activity as display-only transcript data and settle each turn on final response or explicit failure. Preserve item identity through incremental updates and reattachment.",
+          "files": {
+            "reuse": [
+              "crates/core/src/types/assistant_deciders.rs",
+              "crates/core/src/replica.rs",
+              "crates/provider/acp/tests/support/mod.rs"
+            ],
+            "modify": [
+              "crates/provider/acp/src/lib.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs",
+              "crates/core/src/types.rs",
+              "crates/core/src/types/event.rs",
+              "crates/core/src/types/durable.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/provider/acp/tests/client.rs"
+            ],
+            "create": [
+              "crates/provider/acp/src/updates.rs",
+              "crates/core/src/types/external_activity.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "External activity",
+              "requirement": "Distinguish observed tool activity from executable calls",
+              "consumers": [
+                "Session transcript",
+                "Client rendering"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "ACP client and driver",
+              "gains": "Translate progress and settle turns",
+              "why_here": "The adapter owns untrusted wire data and the Agent owns transitions"
+            },
+            {
+              "module": "Session Items and transcript",
+              "gains": "Retain and display external activity",
+              "why_here": "History must remain visible after reattach and restart"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Interleave text, reasoning and partial tool updates, attach mid-stream and reopen after completion",
+              "Inject wrong-session updates, malformed output, spoofed subagent activity and process death"
+            ],
+            "acceptance": [
+              "Only matching updates affect the turn. No observed tool enters the scheduler",
+              "A terminal response or failure settles once"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Route external permission decisions and cancellation",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "Design § Respond, Cancel and Close",
+            "Targeted Action routing and Client waiting state"
+          ],
+          "description": "Publish the CLI identity and offered options. Address responses by Session and outstanding request, accepting only one offered decision. Keep CLI choices outside Miso permission rules, Yolo and Auto Approval. Cancel outstanding requests on interruption or close. Forward options through editor-facing ACP and safely decline unattended requests.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/agent_loop/root_subagents.rs",
+              "crates/agent/loop/src/agent_loop/work/stop.rs",
+              "crates/provider/acp/tests/support/mod.rs"
+            ],
+            "modify": [
+              "crates/core/src/protocol.rs",
+              "crates/core/src/types/live.rs",
+              "crates/core/src/types/runtime.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs",
+              "crates/agent/loop/src/agent_loop/command.rs",
+              "crates/agent/loop/src/agent_loop/child_run.rs",
+              "crates/provider/acp/src/lib.rs",
+              "crates/daemon/client/src/follow/waiting.rs",
+              "crates/daemon/print/src/decisions.rs",
+              "crates/daemon/acp/src/convert/approval.rs",
+              "crates/ui/store/src/agent/replies.rs",
+              "crates/provider/acp/tests/client.rs",
+              "crates/daemon/server/src/server/tests.rs"
+            ],
+            "create": [
+              "crates/provider/acp/src/permission.rs",
+              "crates/daemon/server/src/server/tests/acp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "External permission request and reply",
+              "requirement": "Preserve opaque choices and request ownership",
+              "consumers": [
+                "Agent",
+                "Interactive Clients",
+                "Print Client"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Protocol and waiting state",
+              "gains": "Expose targeted external choices",
+              "why_here": "All Clients must observe the same pending requests"
+            },
+            {
+              "module": "Agent command routing",
+              "gains": "Resolve once and interrupt safely",
+              "why_here": "The owning loop serializes commands and cancellation"
+            },
+            {
+              "module": "Editor and print adapters",
+              "gains": "Forward or decline external requests",
+              "why_here": "Only each Client knows its interaction capabilities"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Race two Clients and reject stale, invented or wrong-Session options",
+              "Cancel during startup, approval and streaming. Close an unresponsive process",
+              "Exercise editor option forwarding and unattended cancellation"
+            ],
+            "acceptance": [
+              "One reply reaches its origin. No Miso rule is created",
+              "Cancel remains responsive and late updates cannot reopen the turn"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Select and display the runtime",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Design § Provider Profiles",
+            "Attached::fresh, move_to and Outcome::NewSession"
+          ],
+          "description": "Show CLI ownership, delegation availability, default and advertised models, offered permissions and actionable failures. Support same-agent changes only when confirmed. Carry the exact selected model into a fresh root for cross-runtime or different ACP profile picks. Preserve saved versus session-only choices and request deduplication. Keep the old seat on failure.",
+          "files": {
+            "reuse": [
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/views/src/prompt.rs",
+              "crates/ui/store/src/screen.rs",
+              "crates/daemon/server/src/server/tests/sessions.rs"
+            ],
+            "modify": [
+              "crates/ui/views/src/slash/catalog.rs",
+              "crates/ui/views/src/picker/modal.rs",
+              "crates/ui/views/src/status_bar.rs",
+              "crates/ui/views/src/permission_prompt.rs",
+              "crates/ui/views/src/permission_prompt/tests.rs",
+              "crates/ui/views/src/picker/tests/models.rs",
+              "crates/ui/store/src/agent/submission.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/daemon/server/src/sessions.rs",
+              "crates/daemon/server/src/server/tests/acp.rs",
+              "crates/agent/loop/src/agent_loop/active_choice.rs",
+              "crates/agent/loop/src/agent_loop/reload.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/server/runtime_switch.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Runtime switch handoff",
+              "requirement": "Move only the selecting Client to a new root",
+              "consumers": [
+                "Daemon model and saved-setting requests"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Picker, permission prompt and status bar",
+              "gains": "Render runtime choices, policy and errors",
+              "why_here": "Each View owns its keys and presentation. Read published state without mirroring it"
+            },
+            {
+              "module": "Agent Store",
+              "gains": "Send targeted decisions and model choices",
+              "why_here": "Views send actions through the store"
+            },
+            {
+              "module": "Server and Session Registry",
+              "gains": "Open a selected model and transfer a seat",
+              "why_here": "Only the Daemon owns attachments. Isolate switching in runtime_switch.rs"
+            },
+            {
+              "module": "ActiveChoice and reload",
+              "gains": "Preserve established runtime identity",
+              "why_here": "These paths already change active models"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Exercise saved and session-only picks, rejected selections, reload and a second attached Client",
+              "Draw twice at narrow width. Verify choice focus, denial and keyboard recovery after cancellation or error"
+            ],
+            "acceptance": [
+              "Failed switch leaves the old root intact. A successful switch opens the requested model once",
+              "The active CLI and owner of execution are visible"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Recover external conversations safely",
+          "depends_on": [
+            "T4",
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "Design § Data model",
+            "Session::recover_cut_off_work and recover_children_in"
+          ],
+          "description": "Branch on the stored runtime before native recovery or result selection. Reopen only the recorded conversation using advertised resume or load. Exclude replay from fresh output. Preserve interrupted work and history while preventing automatic resubmission of uncertain prompts, Assignments or results.",
+          "files": {
+            "reuse": [
+              "crates/agent/session/src/session_store/golden_tests.rs",
+              "crates/agent/loop/src/agent_loop/tests/resume/interrupted.rs"
+            ],
+            "modify": [
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/session/src/live_session/children.rs",
+              "crates/core/src/types/continuation.rs",
+              "crates/agent/loop/src/agent_loop/resume.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs",
+              "crates/provider/acp/src/lib.rs",
+              "crates/provider/acp/tests/client.rs",
+              "crates/agent/session/src/session_store/log_tests.rs",
+              "crates/daemon/server/src/server/tests/acp.rs"
+            ],
+            "create": [
+              "crates/core/src/types/runtime/recovery.rs",
+              "crates/provider/acp/src/reopen.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Session recovery and continuation",
+              "gains": "Select recovery policy by binding",
+              "why_here": "Startup rewrites root and child logs before the Agent runs. Keep ACP decisions in runtime/recovery.rs"
+            },
+            {
+              "module": "ACP client and driver",
+              "gains": "Reopen the original conversation and suppress replay",
+              "why_here": "Only the adapter sees load notifications and only the Agent may resume work"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Crash before and after submission, during permission and after completion",
+              "Load replayed history, an expired ID and an agent without recovery",
+              "Exercise native continuation regressions"
+            ],
+            "acceptance": [
+              "No implicit new conversation, duplicate transcript or uncertain resend",
+              "Interruption is visible and the user retains control of next input"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Delegate across runtimes",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Launch an external Subagent",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "AgentDefinition and inherited Mode",
+            "LaunchWiring and LiveSession::start_child"
+          ],
+          "description": "Resolve pinned or inherited runtime before native provider lookup. Reject unenforceable tool allowlists and inherited restrictions before launch. Send definition instructions with Assignment data while preserving native CLI instructions. Persist the child binding on creation and register its Feed before returning its receipt. Never attach delegation to a child.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/tools/subagent.rs",
+              "crates/agent/loop/src/subagents.rs",
+              "crates/agent/session/src/live_session/children.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs"
+            ],
+            "modify": [
+              "crates/agent/loop/src/child_settings.rs",
+              "crates/agent/loop/src/child_settings/tests.rs",
+              "crates/agent/loop/src/subagents/launch.rs",
+              "crates/agent/loop/src/agent_loop/child_run.rs",
+              "crates/agent/loop/src/agent_loop/tests.rs"
+            ],
+            "create": [
+              "crates/agent/loop/src/agent_loop/tests/acp_children.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Child settings",
+              "gains": "Check effective execution restrictions",
+              "why_here": "Only definition resolution sees inherited and explicit limits together"
+            },
+            {
+              "module": "LaunchWiring and child_run",
+              "gains": "Start the selected driver with the child Session",
+              "why_here": "These own launch cancellation, durable creation, registration and receipt ordering"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Start a pinned ACP child under native Main. Observe the ID before completion, streamed activity and targeted approval",
+              "Reject restricted parent Mode or explicit allowlist before spawning. Race stop with startup"
+            ],
+            "acceptance": [
+              "The child is inspectable by receipt time and receives its instructions once",
+              "Native children retain existing restrictions and lifecycle"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Message and stop external Assignments",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "ADR-0020",
+            "ChildHandoff and saved child binding"
+          ],
+          "description": "Use supported steering or queue at the next safe boundary. Reopen the same conversation for an idle child before opening another Assignment. Preserve stop status and one outcome per Assignment. Interrupt uncertain work on restart and surface unsupported reopen without losing history.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/subagents/delivery.rs",
+              "crates/agent/loop/src/agent_loop/delegated_messages.rs",
+              "crates/agent/loop/src/agent_loop/tests/later_assignment.rs"
+            ],
+            "modify": [
+              "crates/agent/loop/src/subagents/launch.rs",
+              "crates/agent/loop/src/agent_loop/child_run.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs",
+              "crates/agent/loop/src/agent_loop/tests/acp_children.rs",
+              "crates/agent/loop/src/agent_loop/tests/resume/subagents.rs"
+            ],
+            "create": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Child launch and driver",
+              "gains": "Route follow-ups, stop and reopen by binding",
+              "why_here": "Only the child loop knows prompt state and the Coordinator owns Assignment transitions"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Message a running, ending and idle child. Stop during approval and while restarting",
+              "Crash with an open ACP Assignment under native Main. Check failed reopen leaves the prior Assignment settled"
+            ],
+            "acceptance": [
+              "No overlapping prompts or duplicate results",
+              "A later Assignment keeps the same child and external conversation IDs"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Expose a Main-only delegation server",
+          "depends_on": [
+            "T3",
+            "T4",
+            "T8"
+          ],
+          "inputs": [
+            "Design § Delegation and cancellation",
+            "Existing rmcp client and ACP session creation"
+          ],
+          "description": "Serve only subagent through rmcp in miso-tools. Attach a hidden same-binary stdio relay to an eligible Main over a private Unix socket with a separate per-launch authorization secret. Keep secrets out of argv, logs, persisted data and child environments. Bind connections to their originating Session, revoke on close and show unavailable when unsupported or ignored.",
+          "files": {
+            "reuse": [
+              "crates/agent/tools/src/mcp/process_group.rs",
+              "crates/agent/tools/src/mcp/stdio.rs"
+            ],
+            "modify": [
+              "crates/agent/tools/Cargo.toml",
+              "Cargo.lock",
+              "crates/agent/tools/src/mcp.rs",
+              "crates/agent/tools/src/lib.rs",
+              "src/cli.rs",
+              "src/main.rs",
+              "Cargo.toml",
+              "crates/core/src/acp.rs",
+              "crates/provider/acp/src/lib.rs",
+              "crates/provider/acp/src/reopen.rs",
+              "crates/agent/loop/src/agent_loop/acp.rs"
+            ],
+            "create": [
+              "crates/agent/tools/src/mcp/delegation.rs",
+              "crates/agent/tools/src/mcp/delegation/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Delegation server and stdio relay",
+              "requirement": "Let a CLI reach only its own Main’s delegation tool",
+              "consumers": [
+                "ACP Main startup and reopen",
+                "CLI MCP client"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "miso-tools MCP",
+              "gains": "Serve one scoped tool",
+              "why_here": "This is the only module that imports rmcp"
+            },
+            {
+              "module": "Binary entry point",
+              "gains": "Run the hidden relay",
+              "why_here": "The installed executable supplies the stdio process"
+            },
+            {
+              "module": "ACP startup and reopen",
+              "gains": "Offer the scoped server and publish availability",
+              "why_here": "MCP servers are supplied at conversation setup"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Inspect tool listing and reject missing, wrong or expired authorization, including another Session and same-account child",
+              "Test unsupported, ignored and closed servers and process exit"
+            ],
+            "acceptance": [
+              "No child gets the server or its credentials",
+              "Closing a Session revokes all access without exposing the Tool Registry"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Delegate from external Main",
+          "depends_on": [
+            "T9",
+            "T10",
+            "T11"
+          ],
+          "inputs": [
+            "SubagentTool::execute and SpawnBinding",
+            "Coordinator receipts and Miso admission"
+          ],
+          "description": "Give each real MCP request a Miso-issued Item and originating call ID before admission. Reuse the registered subagent tool, definitions, scheduler, permission gate and Coordinator. Return start receipts, message outcomes and stop status asynchronously. Reject foreign targets and propagate cancellation or process errors.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/tools/subagent.rs",
+              "crates/agent/tools/src/tool/scheduler.rs",
+              "crates/agent/loop/src/subagents.rs",
+              "crates/agent/loop/src/agent_loop/root_subagents.rs"
+            ],
+            "modify": [
+              "crates/agent/loop/src/agent_loop/acp.rs",
+              "crates/agent/tools/src/mcp/delegation.rs",
+              "crates/daemon/server/src/server/tests/acp.rs"
+            ],
+            "create": [
+              "crates/agent/loop/src/agent_loop/acp/delegation.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Delegation request handling",
+              "requirement": "Associate concurrent MCP requests with admitted Miso calls and receipts",
+              "consumers": [
+                "ACP Main driver"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "ACP driver",
+              "gains": "Accept scoped delegation calls while streaming",
+              "why_here": "Only the Agent owns the Session and scheduler. Keep call routing in acp/delegation.rs"
+            },
+            {
+              "module": "Delegation server",
+              "gains": "Return actual tool outcomes",
+              "why_here": "The MCP request owns its response channel"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Start native and ACP children concurrently. Message and stop them before Main finishes",
+              "Deny a request, send invalid arguments, spoof tool updates and target another Main’s child"
+            ],
+            "acceptance": [
+              "Denied or spoofed calls create no child",
+              "Start returns the ID and definition before completion. Main remains responsive"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Deliver results asynchronously",
+          "depends_on": [
+            "T8",
+            "T12"
+          ],
+          "inputs": [
+            "Session::import_child_result and select_child_results",
+            "ChildSignal and ResultDeliveryState"
+          ],
+          "description": "Deduplicate by child Session ID and Assignment number. Batch pending results in Session order as attributed data on the next prompt. Wake idle Main and let a busy prompt finish. Persist submitting state before sending and distinguish interrupted delivery from safely pending results. Stop takes precedence over wake. Preserve native result steering.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/agent_loop/root_subagents.rs",
+              "crates/core/src/types/session_deciders.rs",
+              "crates/agent/loop/src/agent_loop/root_subagent_tests/result_steering.rs"
+            ],
+            "modify": [
+              "crates/agent/loop/src/agent_loop/acp.rs",
+              "crates/core/src/types/delegation.rs",
+              "crates/core/src/types/runtime/recovery.rs",
+              "crates/agent/session/src/live_session/children.rs",
+              "crates/core/src/types/delegation_tests.rs",
+              "crates/daemon/server/src/server/tests/acp.rs"
+            ],
+            "create": [
+              "crates/agent/loop/src/agent_loop/acp/results.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Interrupted result delivery",
+              "requirement": "Keep uncertain delivery visible without putting it back in the automatic queue",
+              "consumers": [
+                "ACP recovery",
+                "Result selection"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "ACP driver",
+              "gains": "Schedule ordered result prompts",
+              "why_here": "Only the driver knows whether an external prompt is active. Keep ordering in acp/results.rs"
+            },
+            {
+              "module": "Delegated Result and child recovery",
+              "gains": "Preserve delivery uncertainty across restart",
+              "why_here": "Native recovery otherwise reselects results before startup"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Race concurrent completions with busy Main, idle Main, cancellation and close",
+              "Crash before and after submission under mixed native and ACP parents and children",
+              "Verify duplicate completion and repeated reopen do not double count"
+            ],
+            "acceptance": [
+              "One prompt at a time and at most one automatic delivery per result",
+              "A stopped turn stays stopped. Uncertain results remain inspectable"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Verify and document compatibility",
+          "depends_on": [
+            "T7",
+            "T13"
+          ],
+          "inputs": [
+            "All five design stories",
+            "Authorized CLI installations and scripted regression suite"
+          ],
+          "description": "Document profile setup, CLI-controlled authentication and policy, model choices, recovery limits and delegation availability. Record each tested CLI version and observed support. Mark unavailable checks unverified. Do not install programs or change accounts.",
+          "files": {
+            "reuse": [
+              "docs/specs/2027-01-01-acp-provider/design.md",
+              "Makefile",
+              "crates/provider/acp/tests/client.rs",
+              "crates/daemon/server/src/server/tests/acp.rs"
+            ],
+            "modify": [
+              "README.md",
+              "docs/usage.md",
+              "docs/providers.md"
+            ],
+            "create": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Run make lint and make test",
+              "On authorized codex-acp, agy acp and cursor-agent acp installations check model selection, streaming, approval, cancellation, resume and delegation for both roles"
+            ],
+            "acceptance": [
+              "All automated gates pass, including the 1000-line file limit",
+              "Each compatibility claim has a tested version and outcome. Report any missing verification before release"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
