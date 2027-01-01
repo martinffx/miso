@@ -219,8 +219,6 @@ pub(crate) enum BadgeTone {
     Warn,
     Bad,
     Info,
-    #[cfg(test)]
-    Edit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

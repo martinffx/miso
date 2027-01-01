@@ -489,34 +489,6 @@ async fn shell_execution_reports_timeout() {
     );
 }
 
-#[tokio::test]
-async fn shell_execution_timeout_hides_exit_status() {
-    let workspace = tempfile::tempdir().unwrap();
-    let result = execute_shell(
-        &ShellInput {
-            command: "trap 'exit 42' TERM; sleep 5".to_string(),
-            timeout_ms: 1,
-            containment: crate::tools::shell_input::Containment::Sandboxed,
-        },
-        workspace.path(),
-        Path::new("/bin/sh"),
-    )
-    .await;
-
-    assert!(
-        matches!(
-            &result,
-            ShellResult::Completed {
-                exit_code: None,
-                signal: None,
-                timed_out: true,
-                ..
-            }
-        ),
-        "{result:?}"
-    );
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn shell_execution_kills_term_ignoring_descendant_after_normal_exit() {

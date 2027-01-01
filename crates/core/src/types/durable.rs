@@ -174,18 +174,6 @@ impl Session {
         }
     }
 
-    /// Sessions are valid by construction (transitions refuse invalid states;
-    /// `TryFrom<RawSession>` validates input), so this is a debug-build
-    /// regression tripwire, not a runtime check.
-    #[cfg(test)]
-    pub(crate) fn debug_assert_valid(&self) {
-        debug_assert!(
-            self.validate().is_ok(),
-            "session violates an invariant: {:?}",
-            self.validate().err()
-        );
-    }
-
     /// Parses stored JSON the way the session store does: input struct first,
     /// then the validating conversion.
     #[cfg(any(test, feature = "test-support"))]
@@ -208,8 +196,7 @@ impl Session {
     }
 
     /// The cross-turn rules a `Session` must satisfy. Production callers are
-    /// `validate_folded` (`SessionDraft::apply` and log replay) and `TryFrom<RawSession>`;
-    /// `debug_assert_valid` is test-only.
+    /// `validate_folded` (`SessionDraft::apply` and log replay) and `TryFrom<RawSession>`.
     pub(super) fn validate(&self) -> Result<(), SessionValidationError> {
         self.runtime.check_provider(&self.kind)?;
         crate::todo::validate_todos(self.todos.iter())
