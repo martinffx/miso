@@ -145,3 +145,9 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** #230, #233, #236, #238 and #239 were marked ready and merged into `main` with merge commits, in order, each with green CI. PR 6 therefore has `main` as its base. PRs 6 and 7 stay drafts.
 - **Source:** The user, before T22.
+
+## T22: answers about the turns are kept, not a second state type
+
+- **Answer:** `LiveSession` keeps the few answers an idle pass needs from the turns, until the turns or the Session's kind change. Live-only changes still go through a draft, which shares the turns without reading them. The plan asked for a separate resident state.
+- **Why:** An idle pass then reads no turns with no new type. T23 decides what stays when the turns go.
+- **Also covered:** the ACP Main's own loop, which the plan predates.

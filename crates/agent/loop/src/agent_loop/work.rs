@@ -41,9 +41,9 @@ impl TurnActivity {
     /// read belongs to the current turn. The scheduler holds a read until its result
     /// is taken in, as it does a tool. A drained call stage left behind by a finished
     /// stream is not activity: the open turn and the scheduler say so.
-    pub(super) fn of(session: &Session, work: &Work, call: &ProviderCall) -> Self {
+    pub(super) fn of(live: &LiveSession, work: &Work, call: &ProviderCall) -> Self {
         if work.is_idle()
-            && !session.has_active_assistant_turn()
+            && !live.has_active_assistant_turn()
             && call.stage() != CallStage::Streaming
         {
             Self::Idle
@@ -94,22 +94,6 @@ fn has_user_turn_start(session: &Session) -> bool {
         || session.has_ready_user_turn()
         || session.has_submitting_user_turn()
         || session.has_submitting_child_results()
-}
-
-/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
-/// (Ready, or a Recorded User Shell Call) or child result with no turn open, or a continuation
-/// ready. A Recorded turn starts a call only when the start latch was opened for it, which a User
-/// Shell Call that ran to its end does; a restart reads Ready turns only. An Approved Plan that
-/// did not reach the model is Recorded and never counts: it rides along with a Ready turn.
-fn can_start_provider_call(session: &Session) -> bool {
-    session.has_fresh_child_assignment()
-        || ((session.has_ready_user_turn()
-            || session.has_recorded_shell_call()
-            || session.has_submitting_user_turn()
-            || session.has_pending_child_results()
-            || session.has_submitting_child_results())
-            && !session.has_active_assistant_turn())
-        || session.has_assistant_continuation_ready()
 }
 
 /// The tool and materialization machinery a loop drives, plus the start latch saying whether the
@@ -232,29 +216,32 @@ impl Work {
     }
 
     /// Whether the loop may start a provider call now.
-    pub(super) fn may_start(&self, session: &Session) -> bool {
-        self.has_something_to_send(session) && !self.holds_for_a_load(session)
+    pub(super) fn may_start(&self, live: &LiveSession) -> bool {
+        self.has_something_to_send(live) && !self.holds_for_a_load(live)
     }
 
     /// Whether a call could start but for a message still loading. A running User Shell Call holds
     /// every fresh call, so a prompt typed meanwhile follows its output; a continuation still
     /// starts.
-    fn has_something_to_send(&self, session: &Session) -> bool {
+    fn has_something_to_send(&self, live: &LiveSession) -> bool {
         self.start_latch
-            && can_start_provider_call(session)
-            && (session.has_assistant_continuation_ready() || !self.user_shells.is_running())
+            && live.can_start_provider_call()
+            && (live.has_assistant_continuation_ready() || !self.user_shells.is_running())
     }
 
     /// Whether a message or a Delegated Result waits for a message written before it that still
     /// loads, so that one call sends both, in order; or the open turn waits for a message it must
     /// answer first.
-    fn holds_for_a_load(&self, session: &Session) -> bool {
-        if self.messages_first
-            && self
-                .materialization
-                .iter()
-                .any(MaterializationCoordinator::is_loading)
+    fn holds_for_a_load(&self, live: &LiveSession) -> bool {
+        // With nothing loading nothing is held, and no turn is read.
+        if !self
+            .materialization
+            .iter()
+            .any(MaterializationCoordinator::is_loading)
         {
+            return false;
+        }
+        if self.messages_first {
             return true;
         }
         let loads = |user: &UserTurn| {
@@ -263,8 +250,9 @@ impl Work {
                     coordinator.turn_id() == user.id() && coordinator.is_loading()
                 })
         };
-        !session.has_active_assistant_turn()
-            && session
+        !live.has_active_assistant_turn()
+            && live
+                .read_turns()
                 .turns()
                 .iter()
                 .skip_while(|turn| !turn.as_user().is_some_and(loads))

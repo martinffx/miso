@@ -23,6 +23,7 @@ pub(crate) mod child_feeds;
 mod children;
 mod requests;
 mod session_model;
+mod turn_facts;
 mod write_failure;
 pub use children::OpenSubagents;
 use children::{recover_children_in, write_child_settlements};
@@ -98,6 +99,8 @@ pub struct LiveSession {
     open_request: Option<OpenRequest>,
     /// What followers of this Session are sent.
     feed: attach::Feed,
+    /// What the loop's idle passes ask of the turns.
+    turn_facts: turn_facts::TurnFacts,
     /// A resumed root's Subagents still to be started again, until its loop takes them.
     open_subagents: OpenSubagents,
     /// Whether a test changed the Session without its log (`edit_for_test`), so the replay check
@@ -307,6 +310,7 @@ impl LiveSession {
             requests: Arc::default(),
             open_request: None,
             feed,
+            turn_facts: Default::default(),
             open_subagents: OpenSubagents::default(),
             #[cfg(any(test, feature = "test-support"))]
             edited_for_test: false,
@@ -355,7 +359,7 @@ impl LiveSession {
             }
             None => self.write(&before, None, events, deltas).map(|_| ()),
         };
-        self.sync_feed_if_changed(&before);
+        self.moved_from(&before);
         written
     }
 
@@ -403,7 +407,7 @@ impl LiveSession {
     #[cfg(any(test, feature = "test-support"))]
     pub fn replace_session_for_test(&mut self, session: &Session) {
         let before = std::mem::replace(&mut self.session, session.clone());
-        self.sync_feed_if_changed(&before);
+        self.moved_from(&before);
     }
 
     /// Test support: `replace_session_for_test` keeping this Live Session's live state, as the
@@ -429,6 +433,7 @@ impl LiveSession {
     /// Applies a streaming change and tells followers; nothing is written.
     pub fn stream(&mut self, delta: LiveDelta) -> Result<(), ApplyError> {
         let next = self.session.stream(&delta)?;
+        self.turn_facts.note(&self.session, &next);
         self.session = next;
         self.broadcast_update(&miso_core::types::event::DraftUpdate::Delta(delta));
         Ok(())
@@ -454,7 +459,9 @@ impl LiveSession {
         }
     }
 
-    fn sync_feed_if_changed(&self, before: &Session) {
+    /// Brings what is derived from the Session up to date after it was changed from `before`.
+    fn moved_from(&mut self, before: &Session) {
+        self.turn_facts.note(before, &self.session);
         if !before.same(&self.session) {
             self.sync_feed();
         }

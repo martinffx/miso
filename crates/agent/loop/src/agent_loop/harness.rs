@@ -114,6 +114,8 @@ pub struct LoopHarness {
     /// takes `&self`.
     follower: std::sync::Mutex<Follower>,
     flush: FlushHandle,
+    /// How often the loop's idle checks have read the turns.
+    pub(super) turn_reads: Arc<std::sync::atomic::AtomicU64>,
     /// Follows the loop's Live Session without a command to the loop.
     pub(super) feed: miso_session::FeedHandle,
     commands: Option<mpsc::UnboundedSender<Command>>,
@@ -614,6 +616,7 @@ impl LoopHarness {
             runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         }
         let flush = runtime.flush_handle();
+        let turn_reads = runtime.turn_reads();
         let feed = runtime.feed_handle();
         let root = runtime.session().id();
         let child_shell_rules = rules
@@ -709,6 +712,7 @@ impl LoopHarness {
             id: root,
             follower: std::sync::Mutex::new(Follower::attach(feed.clone())),
             flush,
+            turn_reads,
             feed,
             commands: Some(commands),
             run,
@@ -761,6 +765,7 @@ impl LoopHarness {
         let id = session.id();
         let runtime = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
+        let turn_reads = runtime.turn_reads();
         let feed = runtime.feed_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
@@ -788,6 +793,7 @@ impl LoopHarness {
             id,
             follower: std::sync::Mutex::new(Follower::attach(feed.clone())),
             flush,
+            turn_reads,
             feed,
             commands: Some(commands),
             run,

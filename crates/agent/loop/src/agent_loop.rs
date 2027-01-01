@@ -26,6 +26,7 @@ mod rule_watch;
 mod submission;
 mod tool_call_assembly;
 mod user_shell;
+mod wire;
 mod work;
 use crate::config_owner::ConfigFollow;
 use crate::subagents::{
@@ -73,6 +74,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use submission::{handle_submission, prepare_activated_session};
 use tokio::sync::{mpsc, watch};
+#[cfg(any(test, feature = "test-support"))]
+pub use wire::agent_task_with_subagents;
+pub(crate) use wire::wire_root;
 use work::{StopPoint, TurnActivity, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
@@ -186,97 +190,6 @@ impl<P> LoopConfig<P, ()> {
             wiring: self.wiring,
         }
     }
-}
-
-/// A native Main over the same wiring as an ACP Main.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
-    config: LoopConfig<P>,
-    providers: SharedProviders<P>,
-    catalog: Arc<AgentCatalog>,
-    max_children: usize,
-    shell_permissions: ShellPermissions,
-    rule_writer: SessionRuleWriter,
-) -> Result<(), AgentError> {
-    run_agent_loop(wire_root(
-        config,
-        providers,
-        catalog,
-        max_children,
-        shell_permissions,
-        rule_writer,
-    )?)
-    .await
-    .map(|_| ())
-}
-
-/// Both Main drivers own the same Coordinator and Execution Gate.
-pub(crate) fn wire_root<P: Provider + Send + Sync + 'static, D>(
-    config: LoopConfig<P, D>,
-    providers: SharedProviders<P>,
-    catalog: Arc<AgentCatalog>,
-    max_children: usize,
-    shell_permissions: ShellPermissions,
-    rule_writer: SessionRuleWriter,
-) -> Result<LoopConfig<P, D>, AgentError> {
-    let admission = miso_tools::SharedAdmission::new(config.limits.concurrent_tools);
-    let child_shell_rules = shell_permissions.clone();
-    let store = config.live.store().clone();
-    let child_feeds = config.live.feed_handle().children();
-    let child_admission = admission.clone();
-    let child_providers = Arc::clone(&providers);
-    let child_models = config.wiring.models.clone();
-    let child_env = config.wiring.env.clone();
-    // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
-    let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
-        Some(follow) => {
-            let (auto, toggle) =
-                AutoApproval::from_providers(Arc::clone(&providers), &follow.owner());
-            (Some(auto), Some(toggle))
-        }
-        None => (None, None),
-    };
-    let child_auto_approval = auto_approval.as_ref().map(AutoApproval::for_children);
-    let coordinator = SubagentCoordinator::new(
-        CoordinatorConfig {
-            delegating_session_id: config.live.session().id(),
-            env: child_env,
-            store,
-            catalog: catalog.clone(),
-            limits: config.limits.clone(),
-            admission: child_admission,
-            max_concurrent: max_children,
-            shell_rules: child_shell_rules,
-            models: child_models,
-            auto_approval: child_auto_approval,
-        },
-        child_providers,
-        child_feeds,
-    );
-    let subagents = RootSubagents::new(coordinator);
-    let mut registry = (*config.registry).clone();
-    registry
-        .register_all(delegation_tools(&catalog, subagents.binding()))
-        .map_err(|error| AgentError::Config(error.to_string()))?;
-    Ok(LoopConfig {
-        registry: Arc::new(registry),
-        wiring: LoopWiring {
-            admission: Some(admission),
-            catalog: Some(catalog),
-            subagents: Some(subagents),
-            rules: LoopRules::Root {
-                reader: shell_permissions,
-                writer: rule_writer,
-            },
-            provider_switch: Some(providers),
-            handoff: None,
-            auto_approval,
-            auto_approval_toggle,
-            ..config.wiring
-        },
-        // The root builds its own wiring above, keeping the caller's config and close.
-        ..config
-    })
 }
 
 /// Which side of a delegation a running loop is playing, built once at loop
@@ -585,7 +498,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         })
     });
 
-    let mut last_review_session: Option<Session> = None;
+    let mut reviewed: Option<review_outcomes::Reviewed> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());
     let mut watched_epoch = state.reload_epoch;
     let mut toggle_watch = review_outcomes::ToggleWatch::new(
@@ -599,6 +512,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         if state.reload_epoch != watched_epoch {
             watched_epoch = state.reload_epoch;
             rule_watch = RuleWatch::new(state.env.rules.reader());
+            // The reloaded rules are checked against the calls that wait.
+            reviewed = None;
         }
         let env = state.env.clone();
         live.finish_request();
@@ -632,18 +547,18 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 &state.call,
                 state.auto_approval.as_ref(),
                 &mut state.reviews,
-                &mut last_review_session,
+                &mut reviewed,
             );
             let may_start = state.call.stage() == CallStage::Idle
-                && state.work.may_start(live.session())
-                && !live.session().is_in_flight();
+                && state.work.may_start(live)
+                && !live.is_in_flight();
             // A call that begins a turn; any other one continues the open turn.
-            let fresh_call = may_start && !live.session().has_active_assistant_turn();
+            let fresh_call = may_start && !live.has_active_assistant_turn();
             // Before the launch refresh and the next call, so both read the new tools. A fresh call
             // can be due while the scheduler still holds a denied call or another prompt's file
             // reads. Neither uses a server, so its servers change first all the same.
             if (fresh_call
-                || TurnActivity::of(live.session(), &state.work, &state.call) == TurnActivity::Idle)
+                || TurnActivity::of(live, &state.work, &state.call) == TurnActivity::Idle)
                 && let Some(mcp) = state.mcp.settle()
             {
                 mcp_servers::publish(live, mcp);
@@ -662,7 +577,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             if let LoopRole::Child(run) = &*role
                 && state.call.stage() != CallStage::Streaming
                 && state.work.is_idle()
-                && !live.session().has_active_assistant_turn()
+                && !live.has_active_assistant_turn()
                 && (run.failed() || !state.work.start_latched())
             {
                 break;
@@ -678,7 +593,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 && !held
                 && close.ready(
                     live,
-                    state.call.stage() == CallStage::Idle && !live.session().is_executing(),
+                    state.call.stage() == CallStage::Idle && !live.is_executing(),
                     command_rx,
                 )
             {
@@ -763,7 +678,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         live,
                         state.auto_approval.as_ref(),
                         &mut state.reviews,
-                        &mut last_review_session,
+                        &mut reviewed,
                         env.rules.as_ref(),
                     );
                 }

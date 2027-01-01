@@ -122,7 +122,7 @@ impl LiveSession {
             .as_ref()
             .and_then(|open| open.before.clone());
         let written = self.write(held.as_ref().unwrap_or(&before), None, events, deltas);
-        self.sync_feed_if_changed(&before);
+        self.moved_from(&before);
         written.map(drop)
     }
 

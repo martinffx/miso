@@ -376,8 +376,14 @@ impl Session {
     pub fn wakes_for_external_result(&self) -> bool {
         self.delegation().is_none()
             && !self.runtime().is_native()
-            && !self.has_active_assistant_turn()
             && !self.continuation().holds()
+            && self.awaits_result_wake()
+    }
+
+    /// What the turns say of `wakes_for_external_result`: a result waits with no turn open, and
+    /// the last one was not cut off.
+    pub fn awaits_result_wake(&self) -> bool {
+        !self.has_active_assistant_turn()
             && !self.last_turn_interrupted()
             && self.has_waking_result()
     }

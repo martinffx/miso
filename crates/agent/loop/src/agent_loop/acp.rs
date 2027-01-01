@@ -74,7 +74,7 @@ async fn drive<P>(
     main: &mut Main,
 ) -> Result<(), AgentError> {
     // A crash can lose the coordinator's signal before a safe result was selected.
-    if live.session().wakes_for_external_result()
+    if live.wakes_for_external_result()
         && let Some(children) = main.role.root_subagents_mut()
     {
         children.raise_wake();
@@ -85,10 +85,10 @@ async fn drive<P>(
                 .role
                 .root_subagents()
                 .is_some_and(|children| children.signal() == super::ChildSignal::Wake)
-            && live.session().wakes_for_external_result();
+            && live.wakes_for_external_result();
         if close
             .as_mut()
-            .is_some_and(|c| c.ready(live, !wake && !live.session().is_executing(), commands))
+            .is_some_and(|c| c.ready(live, !wake && !live.is_executing(), commands))
         {
             return Ok(());
         }
@@ -309,7 +309,7 @@ pub(super) async fn prompt(
         let shutdown = if parked
             && close
                 .as_mut()
-                .is_some_and(|c| c.ready(live, !live.session().is_executing(), commands))
+                .is_some_and(|c| c.ready(live, !live.is_executing(), commands))
         {
             true
         } else {
