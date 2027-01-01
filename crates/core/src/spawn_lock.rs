@@ -1,4 +1,5 @@
-//! One lock for starting child processes, shared by every crate that spawns one.
+//! One lock for the child processes that can outlive a moment: Shell Calls, MCP servers, Claude
+//! and the login shell. Short commands, such as git, do not take it.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

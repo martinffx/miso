@@ -489,9 +489,11 @@ async fn the_spawn_lock_is_free_while_the_handshake_waits() {
         while fake.record("first").is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // Here, while the start is still pending: `select!` drops it before a handler runs.
+        assert!(lock.try_lock().is_ok());
     };
     tokio::select! {
         _ = ClaudeProcess::start(fake.options.clone(), &lock) => panic!("handshake ended"),
-        () = waiting => assert!(lock.try_lock().is_ok()),
+        () = waiting => {}
     }
 }
