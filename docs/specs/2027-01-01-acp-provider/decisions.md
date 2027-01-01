@@ -107,3 +107,9 @@
 - **Input** `crates/core/src/projection.rs` provides the same bounded input with child and Assignment identity to both runtimes. `crates/agent/loop/src/agent_loop/resume.rs` shares the existing rule for which outcomes wake Main.
 - **Stops** Under `crates/agent/loop/src/agent_loop/`, `root_subagents.rs` keeps a Cancel valid for the active ACP prompt when results arrive behind it. It records a stop before an idle wake even after the last child settles. `root_subagents/tests.rs` exercises that race through command routing and log reopen.
 - **Source** T13 Resolver and scope ruling. The scripted MCP test reproduced a missing wake and a rejected Cancel on the still active Assistant Turn. The idle stop fixture reproduced a lost hold on restart.
+
+## Integrating Daemon controls from main
+
+- **Shutdown** A deliberate stop takes precedence while the Server waits for an ACP launch, including when a Client has pipelined more calls. Abandoning the launch cancels the unbound process. The Server sends the stop notice and keeps the connection open until exit. A scripted CLI that stalls during initialization reproduced the missing notice.
+- **Scope** The merged Session Registry reached 1,021 lines. Its stored model fallback tests now live in `sessions/stored_model_fallback_tests.rs` alongside the other Registry test modules. The CLI keeps both the private delegation relay and the upstream Daemon and Session commands. The usage guide limits built-in Subagent guidance and progress nudges to native children.
+- **Source** Integration Resolver for the upstream Daemon controls and the 1,000-line limit.

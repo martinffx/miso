@@ -16,7 +16,13 @@ async fn acp_disconnecting_during_clear_abandons_startup() {
     disconnect_during_startup(Startup::Clear).await;
 }
 
+#[tokio::test]
+async fn deliberate_stop_notifies_a_client_during_stalled_acp_open() {
+    disconnect_during_startup(Startup::DeliberateStop).await;
+}
+
 enum Startup {
+    DeliberateStop,
     Open,
     PipelinedOpen,
     Clear,
@@ -24,7 +30,8 @@ enum Startup {
 
 async fn disconnect_during_startup(start: Startup) {
     let f = Fixture::new(instant("native")).await;
-    let mut c = f.connect();
+    let server = Server::new(f.registry.clone(), test_build_id());
+    let mut c = f.connect_to(server.clone(), 1 << 20);
     c.hello().await;
     let open = ClientCall::Open(OpenParams {
         start: OpenStart::New,
@@ -36,7 +43,7 @@ async fn disconnect_during_startup(start: Startup) {
             session_id: c.open(OpenStart::New).await,
             action: submission("/clear"),
         }),
-        Startup::Open | Startup::PipelinedOpen => open.clone(),
+        Startup::Open | Startup::PipelinedOpen | Startup::DeliberateStop => open.clone(),
     };
     let config: miso_core::config::Config = toml::from_str(
         r#"
@@ -74,12 +81,23 @@ done
         .await;
     }
     let pid = std::fs::read_to_string(f.launch().join("pid")).unwrap();
-    drop((c.writer, c.reader));
-    tokio::time::timeout(Duration::from_secs(3), c.served)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    if matches!(start, Startup::DeliberateStop) {
+        server.announce_stop();
+        let notice = tokio::time::timeout(Duration::from_secs(2), c.read())
+            .await
+            .expect("a hung CLI cannot delay the stop notice");
+        assert!(matches!(notice, ServerMessage::DaemonStopped));
+        assert!(!c.served.is_finished());
+        c.served.abort();
+        assert!(c.served.await.unwrap_err().is_cancelled());
+    } else {
+        drop((c.writer, c.reader));
+        tokio::time::timeout(Duration::from_secs(3), c.served)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
     eventually("the CLI exits", || {
         !std::process::Command::new("/bin/kill")
             .args(["-0", pid.trim()])
@@ -94,6 +112,9 @@ done
             .unwrap()
             .contains("session/prompt")
     );
+    if matches!(start, Startup::DeliberateStop) {
+        return;
+    }
     std::fs::write(
         f.launch().join("hung.sh"),
         r#"
