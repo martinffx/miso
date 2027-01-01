@@ -1,0 +1,526 @@
+{
+  "feature": "picker-search",
+  "spec": "docs/specs/2027-01-01-picker-search/design.md",
+  "goal": "Make / and @ find what was meant, rank it by frecency, and complete then cycle with Tab",
+  "preserved_behavior": [
+    "Enter runs a built-in and inserts a Skill or file; an unmatched / query becomes editable text",
+    "Esc in / restores the user's draft; text after the cursor survives in both pickers, across lines too in @",
+    "Agents come before files in @, ./ names files only, and paths with terminators are quoted",
+    "A letter or Backspace over a preview edits the typed query",
+    "Modal pickers keep their filter, order and keys",
+    "The client protocol keeps its shape"
+  ],
+  "delivery": [
+    {
+      "branch": "feat/search-recency",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T7",
+        "T8",
+        "T9",
+        "T10"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Find and rank",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Give the File Reference picker its own file",
+          "depends_on": [],
+          "inputs": [
+            "picker/composer_picker.rs holds both Composer Pickers in 413 lines, and later tasks grow both",
+            "Design changes agreed in planning: (1) Tab and space close the list for Skills only. Tab previews a built-in, even as the only match, and the list stays open; Enter runs it and the draft returns; Esc also returns it. Space after or over a built-in edits the query. A built-in is a Pick only on Enter. The built-in /plan is the exception for space only: a space after or over it accepts it, as for a Skill, and is a Pick (see decisions.md). (2) While files are being scanned, Tab only previews Agent rows and never extends or accepts; the 'scanning files' row is never previewed or picked. (3) Frecency scores are scaled down before a new Pick is added. (4) An edit to an @ preview other than a letter, Backspace or space (a paste, a newline, restored text) keeps the draft as it then stands, closes the list and counts the previewed row as a Pick."
+          ],
+          "description": "Move only, with no behaviour change: FilePicker, file_items, reference_token, with_reference and the file methods of Picker go to picker/file_picker.rs. Write the four design changes in the inputs into design.md, correcting every section they contradict: US-7, the Frecency and Pick table, Tab, Testing.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/views/src/picker/file_picker.rs"
+            ],
+            "modify": [
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/picker.rs",
+              "docs/specs/2027-01-01-picker-search/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Existing picker tests pass without edits"
+            ],
+            "acceptance": [
+              "No behaviour change in the diff",
+              "design.md states the four changes and does not contradict them elsewhere",
+              "`cargo test --locked -p miso-ui-views picker` passes"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Rank names by group, frecency and match quality",
+          "depends_on": [],
+          "inputs": [
+            "Design: Matching and order",
+            "nucleo-matcher 0.3 is already a dependency of miso-ui-views"
+          ],
+          "description": "A pure ranking module. It takes the query, the names, a frecency score per name, and the caller's quality boost and tie-break, and returns every match in order by index. A match falls in the first group that fits: exact, word start, inside, fuzzy. Within a group: frecency, match quality, then the caller's tie-break. Words match in any order, ignoring case. One pass over the names, with no lookup by name. No disk or clock access.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/views/src/ranking.rs"
+            ],
+            "modify": [
+              "crates/ui/views/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ranking",
+              "requirement": "US-1 to US-4: find, order and learn in both pickers",
+              "consumers": [
+                "Command Picker (T4)",
+                "File Reference picker (T3)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "/plan puts an exact 'plan' first and spec-plan next, and spec-plan first when there is no 'plan'; /rev puts code-review above gfreview even when gfreview has frecency",
+              "/spl puts spec-loop first with no scores, and spec-plan first when it has more frecency",
+              "/cmt finds code-commit; 'plan spec' finds spec-plan",
+              "Each group boundary and each tie-break; an empty query orders by frecency then the caller's tie-break"
+            ],
+            "acceptance": [
+              "Ranking 10,000 paths takes under 8 ms in a release build, measured once and reported, not added as a CI test",
+              "`cargo test --locked -p miso-ui-views ranking` passes"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "@ ranks every scanned file",
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
+          "inputs": [
+            "Design: US-1 and the @ rules in Matching and order",
+            "The Client is the only user of the file ordering rules once the Daemon stops sorting"
+          ],
+          "description": "Remove max_discovered, the sort and the cut from discover_file_references, keeping the 10,000-entry walk limit. Move compare_bare_file_references, compare_file_reference_metadata and hidden_rank to the Client's file_reference.rs and make depth and hidden readable there. rank_file_references uses ranking and keeps the file name boost, hidden-last rule (unless the query starts with a dot or the file has frecency), file tie-breaks and the best-50 limit. Scores are empty until T6. The cut and the linear lookup by path are removed together.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/ranking.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/core/src/file_search.rs",
+              "crates/ui/views/src/file_reference.rs",
+              "crates/ui/views/src/picker/file_picker.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A real directory with more than 200 files returns all of them, including a deep one",
+              "The walk limit still holds",
+              "Scan tests no longer assume an order; caps_discovered_files is deleted",
+              "Existing file ranking and file picker tests pass"
+            ],
+            "acceptance": [
+              "No lookup by path per match remains",
+              "The client protocol keeps its shape",
+              "`cargo test --locked -p miso-core file_search` passes",
+              "`cargo test --locked -p miso-ui-views file` passes"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "/ ranks by name and falls back to descriptions",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Design: US-2, US-3",
+            "PickerState::visible_items filters Commands today and shows Files as given; CommandPicker keeps no copy of its catalogue"
+          ],
+          "description": "CommandPicker keeps its catalogue and rebuilds its rows when the query changes, as FilePicker::rebuild does. Names are ranked with ranking; rows whose description contains the query are listed only when no name matches. Ties go to the shortest name, then catalogue order. PickerState shows Commands in the order given. Modal pickers keep name_rank and their filter.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/ranking.rs",
+              "crates/ui/views/src/slash/catalog.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/slash/picker.rs",
+              "crates/ui/views/src/picker/tests/commands.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/views/src/picker/composer_picker.rs",
+              "gains": "the command catalogue and rebuilding rows",
+              "why_here": "it owns the Command Picker's state; the ranking rules stay in ranking.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "With the skills from the design's Problem section, /plan draws the built-in /plan first, /spec-plan next and no description-only row",
+              "Descriptions are searched when no name matches",
+              "The existing ex, res and mode/model tests pass",
+              "filtering_narrows_items_predictably and set_query_filters_like_typing_and_the_same_query_keeps_the_selection move to a Modal kind"
+            ],
+            "acceptance": [
+              "Modal picker tests pass without edits",
+              "`cargo test --locked -p miso-ui-views picker` passes",
+              "`cargo test --locked -p miso-ui command_picker` passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Learn",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Store Picks and score them by frecency",
+          "depends_on": [],
+          "inputs": [
+            "Design: Frecency and Data Model",
+            "crates/core/src/recent_models.rs is the pattern: a path-backed handle that holds nothing in memory"
+          ],
+          "description": "A frecency store at one path. record(name, now) scales the existing items when the total with the new Pick would pass 1,000 (to 900, dropping items under 1), then adds 1 and sets the last use. scores(now) multiplies by age: under an hour x4, under a day x2, under a week x0.5, older x0.25; a future last use counts as now. Time is an argument. A missing or invalid file is empty; a failed write is logged.",
+          "files": {
+            "reuse": [
+              "crates/core/src/recent_models.rs",
+              "crates/core/src/fs_private.rs"
+            ],
+            "create": [
+              "crates/core/src/frecency.rs"
+            ],
+            "modify": [
+              "crates/core/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "frecency store",
+              "requirement": "US-4 and US-5: learn and remember Picks",
+              "consumers": [
+                "command Picks (T6)",
+                "file Picks (T6)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Each age band and its edges, and a future last use",
+              "A first Pick at the cap survives; faded items are dropped",
+              "A missing or corrupt file is empty and the next Pick replaces it; a failed write is not an error",
+              "Two handles on one path see each other's Picks"
+            ],
+            "acceptance": [
+              "The stored JSON matches the Data Model section",
+              "`cargo test --locked -p miso-core frecency` passes"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Record Picks and rank by them",
+          "depends_on": [
+            "T3",
+            "T4",
+            "T5"
+          ],
+          "inputs": [
+            "Design: US-4, US-5, US-6 and the Pick table",
+            "A file row named like an Agent has the value ./name and the path as its label"
+          ],
+          "description": "StartupSelectionMetadata gains one optional value holding the command and file stores, so neither can exist alone. src/app.rs sets it beside recent_models (command-picks.json and file-picks.json in the state directory), and reload carries it over. Scores are read once, when a picker opens. Enter on a row records it, except Agents and /clear, /quit, /exit, /restart and /yolo. A file is recorded by its workspace-relative path, not its row value. Add Pick and Frecency to crates/ui/CONTEXT.md and update Command Picker there.",
+          "files": {
+            "reuse": [
+              "crates/core/src/frecency.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/startup.rs",
+              "src/app.rs",
+              "crates/ui/app/src/realm/run.rs",
+              "crates/ui/views/src/picker.rs",
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/picker/file_picker.rs",
+              "crates/ui/views/src/picker/tests.rs",
+              "crates/ui/app/src/realm/run/tests/reload.rs",
+              "crates/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/views/src/picker/composer_picker.rs",
+              "gains": "reading scores and recording command Picks",
+              "why_here": "it is where a command row is accepted"
+            },
+            {
+              "module": "crates/ui/views/src/picker/file_picker.rs",
+              "gains": "reading scores and recording file Picks",
+              "why_here": "it is where a file row is accepted"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A picked Skill leads a bare / and its prefix",
+              "A picked file leads @, survives a reload, and is absent when the scan lacks it",
+              "A file named like an Agent gains rank; a hidden picked file is not demoted",
+              "Excluded commands, Agents, an unmatched query and the loading row are never recorded"
+            ],
+            "acceptance": [
+              "No test reads or writes the user's own Picks",
+              "`cargo test --locked -p miso-ui-views picker` passes",
+              "`cargo test --locked -p miso-ui reload` passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Show and complete",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Highlight the letters that matched",
+          "depends_on": [
+            "T3",
+            "T4"
+          ],
+          "inputs": [
+            "Design: US-9 and Highlighting"
+          ],
+          "description": "Matched positions travel on the picker row, and slash/render.rs draws them in the theme's accent with an underline. Positions are computed only for rows shown. Agent badges and rows found by description are not highlighted.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/ranking.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/ranking.rs",
+              "crates/ui/views/src/slash/picker.rs",
+              "crates/ui/views/src/slash/render.rs",
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/picker/file_picker.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/views/src/slash/render.rs",
+              "gains": "drawing matched letters",
+              "why_here": "it draws every picker row"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Buffer styles for a selected row, an unselected row and a non-ASCII path",
+              "Modal rows draw as before"
+            ],
+            "acceptance": [
+              "`cargo test --locked -p miso-ui-views slash` passes"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Tab and Shift+Tab in /",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "Design: Tab, as amended by T1",
+            "CommandPicker already previews the highlighted row in the draft (Preview)",
+            "picker_key is shared with Modals, so Tab must not be mapped there"
+          ],
+          "description": "A pure complete module decides between nothing, accept, extend and preview from the query, the matches, whether a row is previewed and whether the highlight has moved. Add PickerKey::Complete. The Composer maps Tab to it and Shift+Tab to Previous, for Composer Pickers only. A Skill that is the only match is accepted as text and recorded; a built-in, /plan included, is only previewed and the list stays open. Complete does nothing in @ until T10.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/picker/composer_picker.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/picker/complete.rs"
+            ],
+            "modify": [
+              "crates/ui/store/src/ui/picker.rs",
+              "crates/ui/views/src/composer.rs",
+              "crates/ui/views/src/picker.rs",
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/picker/modal.rs",
+              "crates/ui/views/src/composer/tests/pickers.rs",
+              "crates/ui/views/src/picker/tests/commands.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "complete",
+              "requirement": "US-8: Tab completes, then cycles",
+              "consumers": [
+                "Command Picker (T8)",
+                "File Reference picker (T10)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/store/src/ui/picker.rs",
+              "gains": "one forwarded key",
+              "why_here": "it defines every key the Composer forwards"
+            },
+            {
+              "module": "crates/ui/views/src/composer.rs",
+              "gains": "mapping Tab and Shift+Tab",
+              "why_here": "it has the keyboard while a Composer Picker is open"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "/sp gives /spec-, then each spec-* row in the draft, wrapping",
+              "/rev previews /code-review then /gfreview; /spl follows frecency; Shift+Tab goes back; no match does nothing",
+              "One built-in is previewed and nothing is sent; Enter then runs it and the user's draft returns",
+              "In composer/tests/pickers.rs, Tab and Shift+Tab leave the two 'ignores other keys' tests and what is forwarded is asserted"
+            ],
+            "acceptance": [
+              "Tab never sends a Command",
+              "Modal pickers never receive Complete",
+              "`cargo test --locked -p miso-ui-views picker` passes",
+              "`cargo test --locked -p miso-ui-store picker` passes"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Space accepts a Skill or /plan in /",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Design: US-7, as amended by T1",
+            "The Agent refuses a built-in followed by text, except /plan <task>",
+            "read_command_edit already closes the picker on a space after /plan or a Skill name typed in full; the new work is a space over a previewed row, and recording the Pick"
+          ],
+          "description": "A space over a previewed Skill or /plan, or after its exact name, closes the list, leaves one space after the name and records a Pick. A space after or over any other built-in edits the query. Update Command Picker in crates/ui/CONTEXT.md for Tab and space.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/picker/tests/commands.rs",
+              "crates/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/views/src/picker/composer_picker.rs",
+              "gains": "accepting a Skill on space",
+              "why_here": "it reads every edit to the / draft"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "/spec-plan add search and /plan add search are each sent by one Enter",
+              "'/loop spec' finds /spec-loop",
+              "a_space_after_plan_over_another_previewed_row_writes_plan_and_closes is replaced: a space over a previewed /planner accepts /planner",
+              "'/mcp builder' finds /mcp-builder",
+              "/model and a space typed before an existing draft still runs on Enter and keeps the draft",
+              "Text after the cursor is kept"
+            ],
+            "acceptance": [
+              "`cargo test --locked -p miso-ui-views picker` passes",
+              "`cargo test --locked -p miso-ui command_picker` passes"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Preview and Tab in @",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Design: Tab, as amended by T1",
+            "ComposerStore::preview puts the cursor at the end of a multi-line draft",
+            "with_reference searches back for an @, which can find one inside a quoted path",
+            "single_edit returns None for a paste or a restoration"
+          ],
+          "description": "Every highlight move writes the reference over the token that starts at picker.at, using ComposerStore::edit with an explicit cursor. Esc and Ctrl-C restore the typed query only if the draft is still the one the Picker last wrote. A letter or Backspace edits the typed query; a space accepts the row; any other edit keeps the draft as it stands, closes and records the Pick. The file list becomes Scanning or Found. While Scanning, Tab only previews Agent rows, and the loading row is never previewed or picked. Files that arrive during a preview keep the row selected (PickerState::replace_items). Extending considers every match, not only the 50 shown, and keeps a typed ./. A preview past the input limit leaves the draft alone.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/picker/complete.rs",
+              "crates/ui/views/src/picker/composer_picker.rs",
+              "crates/ui/views/src/slash/picker.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/picker/file_picker.rs",
+              "crates/ui/views/src/picker.rs",
+              "crates/ui/views/src/picker/tests/files.rs",
+              "crates/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/views/src/picker/file_picker.rs",
+              "gains": "the draft preview and its restore",
+              "why_here": "it owns the @ token in the draft"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "@crates/ui/v extends to @crates/ui/views/; further Tabs cycle and wrap",
+              "In a multi-line draft, Down twice then Enter, and Down twice then Esc, keep the lines below",
+              "A paste and a restored queued message over a preview are both kept",
+              "A path containing ' @', a quoted path, the input limit, and files that arrive during a preview",
+              "down_and_up_move_the_highlight_without_touching_the_draft is replaced by a preview test"
+            ],
+            "acceptance": [
+              "No key sequence in the tests loses draft text",
+              "`make lint` and `make test` pass",
+              "`cargo test --locked -p miso-ui-views picker` passes",
+              "By hand with XDG_STATE_HOME set to a temporary directory: /plan, /rev Tab Tab, /spl before and after picking /spec-plan, @composer_picker, @crates/ui/v Tab, then restart and the Picks are remembered"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
