@@ -1,4 +1,5 @@
 use miso::cli::{LaunchOptions, PrintOptions};
+use miso::daemon_control::Control;
 use miso_session::StartupSessionMode;
 use std::io::Write as _;
 use std::sync::Mutex;
@@ -83,6 +84,8 @@ enum Plan {
     Sessions {
         all: bool,
     },
+    /// `miso start`, `stop`, `restart` or `status`.
+    Control(Control),
     Launch(Launch),
 }
 
@@ -93,6 +96,7 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
             | miso::cli::Command::AuthOpenRouter
             | miso::cli::Command::AuthLogout(_)
             | miso::cli::Command::Sessions { .. }
+            | miso::cli::Command::Control(Control::Stop | Control::Status)
     )
 }
 
@@ -250,6 +254,7 @@ fn run() -> std::io::Result<()> {
             })?,
         )),
         miso::cli::Command::Acp => Plan::Launch(Launch::Acp),
+        miso::cli::Command::Control(control) => Plan::Control(*control),
         miso::cli::Command::Sessions { all } => Plan::Sessions { all: *all },
         miso::cli::Command::AuthOpenAi => Plan::Auth(AuthCommand::OpenAi),
         miso::cli::Command::AuthOpenRouter => Plan::Auth(AuthCommand::OpenRouter),
@@ -288,7 +293,15 @@ fn run() -> std::io::Result<()> {
             "skipped prompt file");
     }
     let launch = match plan {
-        Plan::Auth(auth) => return run_auth(auth, build_id()),
+        Plan::Auth(auth) => {
+            let config_ok = startup_config.deferred_error().is_none();
+            return run_auth(auth, build_id(), config_ok);
+        }
+        Plan::Control(control) => {
+            let code = miso::daemon_control::run(control, build_id())?;
+            flush_tracing();
+            std::process::exit(code)
+        }
         Plan::Sessions { all } => return miso::sessions::run(all),
         Plan::Launch(launch) => launch,
     };
@@ -366,7 +379,11 @@ fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Runs a `miso auth` command, then restarts the Daemon so it reads the new credentials.
-fn run_auth(command: AuthCommand, version: semver::Version) -> std::io::Result<()> {
+fn run_auth(
+    command: AuthCommand,
+    version: semver::Version,
+    config_ok: bool,
+) -> std::io::Result<()> {
     let auth_path = resolve_auth_path()?;
     match command {
         AuthCommand::OpenAi => miso::cli::run_openai_auth_command(auth_path, |auth_path| {
@@ -392,7 +409,7 @@ fn run_auth(command: AuthCommand, version: semver::Version) -> std::io::Result<(
             println!("Logged out of {provider}.");
         }
     }
-    miso::cli::restart_daemon_for_new_credentials(version)?;
+    miso::cli::restart_daemon_for_new_credentials(version, config_ok)?;
     Ok(())
 }
 

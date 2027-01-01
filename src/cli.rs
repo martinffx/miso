@@ -1,3 +1,4 @@
+use crate::daemon_control::Control;
 use clap::{ArgGroup, CommandFactory, Parser, Subcommand};
 use miso_client::OpenStart;
 use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
@@ -45,6 +46,8 @@ pub enum Command {
     AuthLogout(ProviderId),
     /// Run the Agent daemon in the foreground.
     Daemon,
+    /// Start, stop, restart or look at the Daemon.
+    Control(Control),
     /// List stored Sessions, newest first, without starting the Daemon.
     Sessions {
         all: bool,
@@ -125,6 +128,15 @@ fn is_full_hyphenated_uuid(value: &str) -> bool {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Start the daemon in the background. It runs until it is stopped.
+    Start,
+    /// Stop the daemon. Unfinished work continues when it next starts.
+    Stop,
+    /// Replace the daemon with one from this miso. Unfinished work continues.
+    Restart,
+    /// Show whether the daemon is running. Exits 1 when it is not.
+    Status,
+    /// Sign in to a provider, or remove a saved credential.
     #[command(after_help = "claude-agent has no login here: run `claude auth login`.")]
     Auth {
         #[command(subcommand)]
@@ -138,14 +150,15 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
-    /// Serve ACP on stdio for an editor. Hidden until it is documented.
-    #[command(hide = true)]
+    /// Serve ACP on stdio for an editor.
     Acp,
 }
 
 #[derive(Debug, Subcommand)]
 enum AuthCommands {
+    /// Sign in with your OpenAI account.
     Openai,
+    /// Save an OpenRouter API key.
     Openrouter,
     /// Remove the saved credential for a provider.
     Logout {
@@ -208,6 +221,10 @@ where
             command: AuthCommands::Logout { provider },
         }) => Command::AuthLogout(provider),
         Some(Commands::Daemon) => Command::Daemon,
+        Some(Commands::Start) => Command::Control(Control::Start),
+        Some(Commands::Stop) => Command::Control(Control::Stop),
+        Some(Commands::Restart) => Command::Control(Control::Restart),
+        Some(Commands::Status) => Command::Control(Control::Status),
         Some(Commands::Sessions { all }) => Command::Sessions { all },
         Some(Commands::Acp) => Command::Acp,
     })
@@ -262,10 +279,22 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, miso_provider_http::Aut
 }
 
 /// The Daemon keeps the credentials it resolved until it exits, so after they change it is shut
-/// down; the next Client starts one that reads the new ones.
-pub fn restart_daemon_for_new_credentials(version: semver::Version) -> std::io::Result<()> {
-    if miso_daemon::shutdown_if_running(version)? {
-        println!("Restarted the Miso daemon so it uses the new credentials.");
+/// down and another is started, which reads the new ones. The credentials are saved by now, so a
+/// Daemon that does not start is reported and fails nothing. None can start unless `config_ok`.
+pub fn restart_daemon_for_new_credentials(
+    version: semver::Version,
+    config_ok: bool,
+) -> std::io::Result<()> {
+    if !miso_daemon::shutdown_if_running(version.clone())? {
+        return Ok(());
+    }
+    if !config_ok {
+        println!("Stopped the Miso daemon. It cannot start again until miso.toml is fixed.");
+        return Ok(());
+    }
+    match miso_client::start_daemon(version) {
+        Ok(_) => println!("Restarted the Miso daemon so it uses the new credentials."),
+        Err(error) => println!("Stopped the Miso daemon, but {error}"),
     }
     Ok(())
 }
@@ -318,6 +347,22 @@ mod tests {
     }
 
     #[test]
+    fn daemon_control_subcommands_parse() {
+        for (name, control) in [
+            ("start", Control::Start),
+            ("stop", Control::Stop),
+            ("restart", Control::Restart),
+            ("status", Control::Status),
+        ] {
+            assert_eq!(
+                parse_from(["miso", name]).unwrap(),
+                Command::Control(control)
+            );
+            assert!(parse_from(["miso", "--yolo", name]).is_err());
+        }
+    }
+
+    #[test]
     fn help_explains_sessions() {
         let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
         assert!(help.contains("sessions"), "{help}");
@@ -329,11 +374,11 @@ mod tests {
     }
 
     #[test]
-    fn acp_subcommand_parses_but_stays_out_of_help() {
+    fn acp_subcommand_parses_and_is_in_help() {
         assert_eq!(parse_from(["miso", "acp"]).unwrap(), Command::Acp);
         let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
         assert!(help.contains("daemon"), "{help}");
-        assert!(!help.contains("acp"), "{help}");
+        assert!(help.contains("acp"), "{help}");
     }
 
     #[test]
