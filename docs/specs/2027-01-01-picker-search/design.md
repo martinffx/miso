@@ -41,10 +41,12 @@ All are **must**.
 - **US-7: Arguments still work.** As a user, I want to type a skill's arguments without the picker reading them.
   - Given `/spec-plan` typed in full, when I type a space, then the picker closes and the draft stays. `/spec-plan add search` is then sent with one Enter.
   - `/plan` is the one built-in that takes an argument, so a space treats it as it does a Skill: `/plan add search` is also sent with one Enter.
+  - A space after or over any other built-in edits the query, and the list stays open.
 - **US-8: Tab completes, then cycles.** As a user, I want to finish a name without leaving Tab.
   - `/rev`, Tab gives `/code-review`: the top row does not begin with the query, so there is nothing to fill in first.
   - Given I pick `/spec-plan` more than `/spec-loop`, `/spl`, Tab gives `/spec-plan`, and Tab again gives `/spec-loop`.
   - `/sp`, Tab gives `/spec-`; each further Tab shows the next match in the draft (`/spec-plan`, `/spec-loop`, …) and wraps round. Shift+Tab goes back.
+  - Given the only match is a built-in, Tab shows it in the draft and the list stays open; Enter runs it.
   - Tab never runs a command or sends the draft.
 - **US-9: See why.** As a user, I want the letters that matched highlighted in each row.
 
@@ -82,7 +84,7 @@ Things to know:
 
 To be added to `crates/ui/CONTEXT.md` with the implementation:
 
-- **Pick**: a row the user accepted in a Composer Picker. Highlighting or previewing a row is not one.
+- **Pick**: a row the user accepted in a Composer Picker. Highlighting or previewing a row is not, by itself, one.
 - **Frecency**: how often and how recently something was picked, as one score. _Avoid_: recents, popularity. Recent Models is separate and stays ordered by recency alone.
 
 ### Modules
@@ -101,7 +103,8 @@ What existing modules gain:
 | `crates/ui/views/src/file_reference.rs` | the file tie-breaks | its own matching loop |
 | `crates/ui/views/src/slash/picker.rs` | commands are shown in the order given, as files are; matched positions on a row | nothing: Modals keep `name_rank` and their filter |
 | `crates/ui/views/src/slash/render.rs` | drawing of matched letters | |
-| `crates/ui/views/src/picker/composer_picker.rs` (413 lines) | loading scores on open, ranking on a query change, recording Picks, the `@` preview | |
+| `crates/ui/views/src/picker/composer_picker.rs` | for `/`: loading scores on open, ranking on a query change, recording Picks | |
+| `crates/ui/views/src/picker/file_picker.rs` | for `@`: loading scores on open, ranking on a query change, recording Picks, the preview | |
 | `crates/ui/store/src/ui/picker.rs` | `PickerKey::Complete` | |
 | `crates/ui/views/src/composer.rs` | maps Tab and Shift+Tab for the Composer Pickers only, so Modals are unaffected | |
 | `crates/ui/views/src/startup.rs`, `src/app.rs` | the two stores, `None` in tests, as `recent_models` is | |
@@ -136,40 +139,42 @@ With no query, everything is one group, so Picks lead and the rest keep today's 
 This is zoxide's scoring:
 
 - A Pick adds 1 to the item's score and sets its last use to now.
+- When a new Pick would take the total of all scores past 1,000, each is first scaled so the total is 900, and items under 1 are dropped. zoxide uses 10,000; picks are rarer than directory changes, and this also bounds the file to about 1,000 items.
 - When ranking, the score is multiplied by age: under an hour ×4, under a day ×2, under a week ×0.5, older ×0.25. A last use in the future counts as now.
-- When all scores add up to more than 1,000, each is scaled so the total is 900, and items under 1 are dropped. zoxide uses 10,000; picks are rarer than directory changes, and this also bounds the file to about 1,000 items.
 
 What counts as a Pick:
 
 | Action | `/` | `@` |
 |---|---|---|
 | Enter on a row | yes | yes |
-| Tab when only one row matches | yes | yes |
-| Space over a previewed row | yes | yes |
-| Space after a name typed in full | yes | not applicable |
+| Tab when only one row matches | Skills | yes, once the scan has finished |
+| Space over a previewed row | Skills and `/plan` | yes |
+| Space after a name typed in full | Skills and `/plan` | not applicable |
+| Paste, newline or restored text over a previewed row | no | yes |
 
-In `/`, a space picks only names that take arguments: Skills and the built-in `/plan`. Over or after any other built-in it edits the query.
-
-The five commands in US-6 and Agents are never recorded. Scores are read once, when the picker opens.
+So a built-in is a Pick only on Enter, except `/plan`, which a space also picks. The five commands in US-6, Agents and the `scanning files` row are never recorded. Scores are read once, when the picker opens.
 
 ### Tab
 
 While the picker is open, Tab does the first of these that applies:
 
-1. **No match, or still scanning with no row to take:** nothing.
-2. **One match:** accepts it and closes. A built-in is written as text (`/model `), not run.
+1. **No match:** nothing.
+2. **One match:** a Skill, file or Agent is accepted and the list closes. A built-in, `/plan` included, is previewed (`/model `) and the list stays open.
 3. **The draft shows the query, the highlight has not moved, the top row begins with the query, and the matches that begin with it share more:** extends the query to that shared start. All matches count, not only the 50 shown. The list narrows and stays open.
 4. **The draft shows the query:** previews the highlighted row.
 5. **A row is previewed:** previews the next row, wrapping.
 
 Shift+Tab previews the previous row, as Up does.
 
+While files are still being scanned, Tab only previews Agent rows, and never extends or accepts; with no Agent row it does nothing. The `scanning files` row is never previewed or picked.
+
 Other keys over a preview:
 
 - **Space** accepts the row, leaves one space after it and closes. In `/` this is for a Skill or `/plan`; over any other built-in it edits the query.
-- **Enter** does what it does now: runs a built-in, or inserts a Skill or file.
+- **Enter** does what it does now: runs a built-in and puts the user's draft back, or inserts a Skill or file.
 - **Esc** closes. `/` puts the user's draft back, as now; `@` puts back the query as typed.
 - **A letter or Backspace** edits the typed query, as now.
+- **Any other edit** to an `@` preview (a paste, a newline, restored text) keeps the draft as it then stands, closes the list and counts the previewed row as a Pick. In `/` it closes and puts the user's draft back, as now.
 
 `@` uses the same rule as `/`: every move of the highlight previews the row, including Up and Down. Today Up and Down in `@` leave the draft alone. A preview that would pass the input limit leaves the draft as it is.
 
@@ -181,13 +186,13 @@ Matched letters take the theme's accent colour and an underline. The underline k
 
 ### Testing
 
-- **`frecency`:** a temporary path and a supplied time. Covers each age band, the scale-down, a missing or corrupt file, and a failed write.
+- **`frecency`:** a temporary path and a supplied time. Covers each age band, the scale-down (which keeps the new Pick), a missing or corrupt file, and a failed write.
 - **`ranking`:** pure tables of query, names and scores. Covers `/plan`, `/rev` and `/spl` with and without competing frecency, each group and each tie-break.
-- **`complete`:** pure tables, including the `/sp` sequence in US-8.
+- **`complete`:** pure tables, including the `/sp` sequence in US-8, a single built-in match and a scan still running.
 - **Picker:** through keys, the draft and drawn rows, as the tests in `crates/ui/views/src/picker/tests/` do.
 - **Scan:** a real directory with more than 200 files.
 
-Two existing behaviours change, so their tests do too: `down_and_up_move_the_highlight_without_touching_the_draft` (files) and `caps_discovered_files` (scan).
+Three existing behaviours change, so their tests do too: `down_and_up_move_the_highlight_without_touching_the_draft` (files), `a_space_after_plan_over_another_previewed_row_writes_plan_and_closes` (commands; a space accepts the previewed row) and `caps_discovered_files` (scan).
 
 ## API Design
 
