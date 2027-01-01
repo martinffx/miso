@@ -216,3 +216,13 @@ fn a_bound_newline_inserts_a_line_break() {
     typed(&mut editor, "b");
     assert_eq!(editor.text(), "a\nb");
 }
+
+#[test]
+fn a_tab_after_sound_marks_reaches_the_next_stop() {
+    let mut editor = editor();
+    // Two cells as drawn, so two spaces reach the stop at four.
+    editor.paste("ｶﾞ");
+    press(&mut editor, Key::Tab, KeyModifiers::NONE);
+    typed(&mut editor, "x");
+    assert_eq!(editor.text(), "ｶﾞ  x");
+}

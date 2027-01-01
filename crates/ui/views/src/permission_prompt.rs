@@ -18,11 +18,14 @@ use miso_core::mcp_permissions::McpRule;
 use miso_core::protocol::Decision;
 use miso_core::tool::{ApprovalSubject, McpApproval};
 use miso_core::types::{ApprovalNote, ItemId};
-use miso_ui_components::text::{approval_text, escaped_line};
+use miso_ui_components::text::{self, approval_text, escaped_line};
 use miso_ui_store::agent::{ApprovalCall, ItemState, Owner};
 use miso_ui_store::agent::{prompt_head, session_label, sessions_waiting};
 use miso_ui_store::ui::{active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
+use ratatui::buffer::CellWidth;
+use ratatui::style::Style;
+use ratatui::text::Span;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -31,7 +34,6 @@ use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Lines of a command shown before the rest is folded behind "view all". Approving never waits
 /// on viewing the rest.
@@ -220,18 +222,18 @@ impl PermissionPrompt {
     }
 
     fn cut_label(first: &str) -> String {
-        if first.width() <= TAB_LABEL_CELLS {
+        if text::width(first) <= TAB_LABEL_CELLS {
             return first.to_owned();
         }
         let mut label = String::new();
         let mut cells = 0;
-        for ch in first.chars() {
-            let width = ch.width().unwrap_or(0);
-            if cells + width > TAB_LABEL_CELLS - 1 {
+        // By grapheme, so a kana keeps its sound mark.
+        for grapheme in Span::raw(first).styled_graphemes(Style::default()) {
+            cells += usize::from(grapheme.symbol.cell_width());
+            if cells > TAB_LABEL_CELLS - 1 {
                 break;
             }
-            cells += width;
-            label.push(ch);
+            label.push_str(grapheme.symbol);
         }
         label.push('…');
         label
