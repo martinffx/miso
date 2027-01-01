@@ -86,7 +86,7 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
 /// Interrupted hold names that turn, so a hold left from another turn is not this one's.
 fn cancel_outstanding(agent: &AgentStore, ui: &UiStore) -> bool {
     ui.select(|state| state.turn.hold)
-        .is_some_and(|held| held == TurnState::hold_ordinal(agent.root()))
+        .is_some_and(|held| TurnState::is_current(agent.root(), held))
 }
 
 /// The Exit Confirmation step: a press inside its window quits, outside it opens the window.
@@ -303,10 +303,10 @@ impl Interrupter {
     /// Ctrl-C reaches the Exit Confirmation while the Cancel has not landed. A confirmation opened
     /// before this Cancel goes: it was for other work.
     fn hold_cancelled_turn(&self) {
-        let ordinal = TurnState::hold_ordinal(self.agent.borrow().root());
+        let held = TurnState::turn_to_hold(self.agent.borrow().root());
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
+            .dispatch(UiAction::Turn(TurnAction::Hold(Some(held))));
         write_turn(&self.agent, &self.ui, TurnSummary::Interrupted);
         self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
     }

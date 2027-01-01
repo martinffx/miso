@@ -31,6 +31,10 @@ impl TurnsMutForTest<'_> {
         self.0.back_mut().map(Arc::make_mut)
     }
 
+    pub fn insert(&mut self, index: usize, turn: Turn) {
+        self.0.insert(index, Arc::new(turn));
+    }
+
     pub fn remove(&mut self, index: usize) -> Turn {
         Arc::unwrap_or_clone(self.0.remove(index))
     }

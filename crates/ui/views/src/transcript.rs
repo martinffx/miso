@@ -18,7 +18,8 @@ use crate::clipboard::SharedClipboard;
 use crate::prompt::{Clock, system_clock};
 use crate::theme;
 use crate::types::UiMsg;
-use miso_core::identity::{same_map, same_vec_by};
+use miso_core::identity::same_map;
+use miso_core::turn::LiveEnd;
 use miso_core::types::Session;
 use miso_ui_components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use miso_ui_components::banner;
@@ -129,16 +130,16 @@ struct Pane {
     opened: [Arc<HashSet<Opened>>; Verbosity::ALL.len()],
     /// Whether a reasoning item is running, scanned once per turns vector.
     needs_tick: TickReprojectionMemo,
-    /// What the view showed when it was held: more than that is new activity.
-    held_since: Option<Session>,
+    /// What the view showed when it was held, with its live end: more than that is new activity.
+    held_since: Option<(LiveEnd, Session)>,
     /// Where Enter in find or a click left the view held, even when the end is visible.
     stayed: Option<Position>,
 }
 
-/// Whether `now` has put out more than `since`: a turn, or the live output of a running tool,
-/// which no turn carries.
-fn new_output(since: &Session, now: &Session) -> bool {
-    !same_vec_by(since.turns(), now.turns(), Arc::ptr_eq)
+/// Whether `now` has put out more than `since`, whose live end is `live_end`: a turn or a change
+/// from there on, or the live output of a running tool, which no turn carries.
+fn new_output((live_end, since): &(LiveEnd, Session), now: &Session) -> bool {
+    !live_end.unchanged_in(now.turns())
         || !same_map(since.live().tool_progress(), now.live().tool_progress())
 }
 
@@ -264,7 +265,10 @@ impl Transcript {
         if self.position() == Position::Latest
             && let Some(drawn) = self.drawn_view().cloned()
         {
-            self.panes.of(drawn.viewed).held_since = Some(drawn.props.session);
+            self.panes.of(drawn.viewed).held_since = Some((
+                LiveEnd::of(drawn.props.session.turns()),
+                drawn.props.session,
+            ));
         }
         self.read_from(to);
     }

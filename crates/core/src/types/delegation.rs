@@ -510,13 +510,18 @@ impl Session {
         false
     }
 
-    /// Where the turns behind the latest Assistant Turn that no call has taken start, else the
-    /// end: a Pending result, or a User Turn not yet being sent.
-    pub(super) fn unseen_turns_start(&self) -> usize {
+    /// The last turn a Provider call took, or the last reply: an Assistant Turn that starts next
+    /// goes after it, ahead of what is still queued.
+    pub fn last_taken_turn(&self) -> Option<TurnId> {
+        let after_taken = self.taken_turns_end();
+        after_taken.checked_sub(1).map(|last| self.turns[last].id())
+    }
+
+    /// How many turns there are up to and including the last one a call took.
+    fn taken_turns_end(&self) -> usize {
         // A call takes turns past a held Approved Plan, so the search starts after the last turn
         // one took, not only after the last reply.
-        let after_taken = self
-            .turns
+        self.turns
             .iter()
             .rposition(|turn| match &**turn {
                 Turn::Assistant(_) => true,
@@ -527,7 +532,13 @@ impl Session {
                 Turn::DelegatedResult(result) => !result.delivery_is(ResultDeliveryState::Pending),
                 Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
             })
-            .map_or(0, |last| last + 1);
+            .map_or(0, |last| last + 1)
+    }
+
+    /// Where the turns behind the latest Assistant Turn that no call has taken start, else the
+    /// end: a Pending result, or a User Turn not yet being sent.
+    pub(super) fn unseen_turns_start(&self) -> usize {
+        let after_taken = self.taken_turns_end();
         self.turns
             .iter()
             .skip(after_taken)

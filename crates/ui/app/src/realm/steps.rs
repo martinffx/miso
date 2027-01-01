@@ -736,15 +736,15 @@ fn preparation_wording(failures: &[PreparationFailure]) -> String {
 /// Releases the Interrupted hold once the turn inputs have changed and the cancelled turn has
 /// settled or the Session no longer says work is active. The Agent keeps draining the cancelled
 /// stream and a delta it publishes derives an active turn, which must not bring the spinner back.
-/// Release is permanent: a later open turn at the same ordinal shows the spinner.
+/// Release is permanent: a later open turn shows the spinner.
 fn release_hold(inputs_moved: bool, session: &Session, ui: &Shared<UiStore>) {
     if !inputs_moved {
         return;
     }
-    let Some(ordinal) = ui.borrow().select(|state| state.turn.hold) else {
+    let Some(held) = ui.borrow().select(|state| state.turn.hold) else {
         return;
     };
-    if !(TurnState::holds_interrupted(session, ordinal)
+    if !(TurnState::holds_interrupted(session, held)
         && SessionTurn::of(session).summary.is_active())
     {
         dispatch_turn(ui, TurnAction::Hold(None));

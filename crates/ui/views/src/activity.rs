@@ -351,7 +351,7 @@ mod tests {
     };
     use miso_ui_store::agent::SubmissionSource;
     use miso_ui_store::test_support::{LiveFixture, child_with_outcome, publish_child};
-    use miso_ui_store::turn::TurnAction;
+    use miso_ui_store::turn::{HeldTurn, TurnAction};
     use miso_ui_store::ui::UiAction;
 
     /// The row the Activity Row draws.
@@ -820,7 +820,9 @@ mod tests {
         assert_eq!(drawn(&mut row), "rate limited · retrying in 3s");
 
         ui.borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::Hold(Some(1))));
+            .dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+                None,
+            )))));
         assert_eq!(drawn(&mut row), "   ■  interrupted");
     }
 

@@ -2,6 +2,7 @@
 
 use super::*;
 use miso_core::types::{apply_certain_decider, apply_decider};
+use miso_ui_store::turn::HeldTurn;
 
 const GIVEN_UP: &str = "Stopped after 5 restarts without progress.";
 
@@ -105,7 +106,9 @@ fn an_unchanged_session_leaves_the_text_the_same() {
 fn an_interruption_the_user_asked_for_still_reads_interrupted() {
     let (mut row, ui, _fixture) = over_root(|root| cut_off(root, 5));
     ui.borrow_mut()
-        .dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+        .dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+            None,
+        )))));
     assert_eq!(rows(&mut row, 60), ["   ■  interrupted"]);
 }
 

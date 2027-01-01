@@ -360,6 +360,41 @@ fn output_a_held_child_put_out_is_new_activity() {
 }
 
 #[test]
+fn only_new_activity_shows_as_new_activity() {
+    let mut viewer = viewer();
+    let mut child = viewer.list("older", 30);
+    child.turns_mut_for_test().push(transcript("latest", 30));
+    miso_ui_store::test_support::publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer.open(child.id());
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    assert!(shows(&viewer.body(12), "Back to bottom"));
+
+    // An old settled turn changes and an older one is added.
+    child.turns_mut_for_test().remove(0);
+    child
+        .turns_mut_for_test()
+        .insert(0, transcript("changed", 2));
+    child
+        .turns_mut_for_test()
+        .insert(0, transcript("oldest", 2));
+    miso_ui_store::test_support::publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    let body = viewer.body(12);
+    assert!(!shows(&body, "New activity"), "{body:?}");
+
+    viewer.grow(child);
+    assert!(shows(&viewer.body(12), "New activity"));
+}
+
+#[test]
 fn a_page_down_to_the_bottom_or_end_follows_again() {
     let mut viewer = viewer();
     let child = viewer.list("transcript", 30);

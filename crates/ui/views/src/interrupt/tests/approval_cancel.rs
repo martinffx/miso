@@ -4,14 +4,14 @@
 
 use super::*;
 use miso_core::types::{AssistantTurn, Turn, TurnStatus};
-use miso_ui_store::turn::TurnAction;
+use miso_ui_store::turn::{HeldTurn, TurnAction};
 
 impl Scene {
-    /// The Interruption Hold names this ordinal, as a Ctrl-C that cancelled that turn sets it.
-    fn holding(self, ordinal: usize) -> Self {
+    /// The Interruption Hold names this turn, as a Ctrl-C that cancelled that turn sets it.
+    fn holding(self, held: HeldTurn) -> Self {
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::Hold(Some(ordinal))));
+            .dispatch(UiAction::Turn(TurnAction::Hold(Some(held))));
         self
     }
 
@@ -154,7 +154,7 @@ fn approving_after_a_finished_turn() -> Session {
 fn a_hold_left_from_another_turn_does_not_reach_the_exit_from_a_drawn_root_approval() {
     // A hold naming the finished first turn is not this prompt's cancel: the next Ctrl-C
     // cancels, rather than offering to quit over work the user never asked to stop.
-    let scene = Scene::over(approving_after_a_finished_turn()).holding(0);
+    let scene = Scene::over(approving_after_a_finished_turn()).holding(HeldTurn::NextAfter(None));
     assert_eq!(scene.press(CtrlC, true), CancelTurn(scene.root_id()));
     assert!(!scene.exit_armed());
 }
