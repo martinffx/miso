@@ -31,6 +31,10 @@ Or build from source with a recent Rust toolchain:
 cargo install --locked --git https://github.com/martinffx/miso
 ```
 
+An installed release asks before it updates itself; set `update` to `"auto"` or
+`"off"`, or run `miso update` ([Updates](docs/usage.md#updates)). Source builds do
+not update. If you have v0.1.0, run the installer once more.
+
 Binaries are not signed yet. If macOS blocks one you downloaded in a browser, run
 `xattr -d com.apple.quarantine miso`.
 

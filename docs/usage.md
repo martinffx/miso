@@ -74,6 +74,7 @@ same kind.
 | `/mcp` | Open the Config Prompt on its [MCP tab](#the-mcp-tab): the servers and their status. Works while servers connect and during a turn |
 | `/trust` | Trust or distrust this folder. For the shell Sandbox it applies from the next Session; the folder's approved `.mcp.json` servers start or stop between turns |
 | `/reload` | Re-read `miso.toml`, Modes, instruction files, skills and agent definitions. Open Sessions keep their [MCP servers](#when-changes-apply) running |
+| `/update` | [Check for a new release](#updates) now, and ask whether to install it |
 | `/agents` | View child agents |
 | `/usage` | Show token counts, cache share and cost by model for this Session and its Subagents |
 | `/context` | Inspect the latest reported context window of main or a Subagent |
@@ -205,7 +206,7 @@ Setting one action twice, in two of these forms, is an error.
 | `command.mode`, `agents`, `permissions`, `auto`, `yolo` | `<leader>o`, `a`, `s`, `u`, `y` |
 | `command.usage`, `context` | `<leader>b`, `w` |
 | `command.plan` | `<leader>p` |
-| `command.config`, `mcp`, `trust`, `reload`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `r`, `x` |
+| `command.config`, `mcp`, `trust`, `reload`, `update`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `g`, `r`, `x` |
 | `composer.submit` | `enter` |
 | `composer.newline` | `shift+enter,alt+enter` |
 | `composer.send_queued` | `ctrl+enter` |
@@ -402,6 +403,7 @@ it, and it keeps running after you close every terminal, until something stops i
 | `miso stop` | Stop it, and say how many Sessions had unfinished work |
 | `miso restart` | Replace it with one from this Miso, for example after an update |
 | `miso status` | Show whether it runs, its version, its socket and its log. Exits 1 when it is not running |
+| `miso update` | Install the latest release; see [Updates](#updates) |
 
 After `miso stop`, open terminals show `daemon stopped` and keep your draft. Sending a
 message starts the daemon again. An editor thread does the same with its next prompt.
@@ -413,8 +415,57 @@ and its prompt may still run when the daemon next starts.
 An editor with no thread open does not hear of the stop, so listing its Sessions can
 start the daemon.
 
-`miso stop` and `miso status` work with a broken `miso.toml`. The daemon does not start
-by itself when you log in.
+`miso stop`, `miso status` and `miso update` work with a broken `miso.toml`. The daemon
+does not start by itself when you log in.
+
+### Updates
+
+A Miso installed with the installer script can update itself. A build from source
+never checks or updates; update it the way you built it. Version 0.1.0 cannot
+update itself, so run [the installer](../README.md#install) once more.
+
+Set `update` in `miso.toml`, or in [`/config`](#the-config-prompt):
+
+| `update` | What happens |
+| --- | --- |
+| `"ask"` (default) | Miso asks before it downloads anything |
+| `"auto"` | Miso installs a new release without asking |
+| `"off"` | Miso checks only when you run `miso update` or `/update` |
+
+The daemon checks when it starts, if the last check is more than a day old, and
+then daily. With `ask`, a terminal that starts when a new release is already known
+offers **Update**, **Always update automatically** and **Skip this version**; Esc
+asks again at the next launch. A release found later only shows a notice.
+`/update` checks now and offers any newer release, a skipped one too.
+
+An install downloads the release, verifies its checksum, runs it once and then
+replaces the binary. If any step fails, the old binary stays. If Miso cannot write
+to its folder, it says so; it never asks for `sudo`.
+
+Once a release is installed, the daemon restarts on it as soon as no command is
+running in any Session: no tool call or `!` command, no prompt still being
+accepted, and no turn of an [external agent](#running-an-external-agent). A reply
+being written, an approval, a question or a plan review does not delay it. Work
+then carries on [as after any restart](#after-a-restart-or-crash), and open
+terminals [move to the new build](#after-an-update), keeping your drafts.
+`/restart` switches at once. A release you installed by hand is moved onto too,
+once a check finds it.
+
+`miso update` checks and installs whatever `update` says:
+
+| Result | What it prints | Exit code |
+| --- | --- | --- |
+| Updated | `Updated miso 0.2.0 to 0.3.0`, and, if a daemon runs, `The daemon switches when no command is running` | 0 |
+| Updated, but the daemon cannot be told, for example because it is too old | `Updated miso 0.2.0 to 0.3.0`, then `Run miso restart to switch` | 0 |
+| Nothing newer | `miso 0.3.0 is the latest version` | 0 |
+| Source build | `This miso was built from source; update it the way you built it` | 1 |
+| Offline, bad checksum or unwritable folder | The reason | 1 |
+
+A check is one request to `https://github.com/martinffx/miso/releases/latest`.
+Miso reads the version from where it redirects and does not follow it. An install
+makes two more requests, for the release archive and its checksum, which GitHub
+redirects to its file host. They carry no identifiers, and the User-Agent is
+`miso`. To stop the daily check, set `update = "off"`.
 
 ### After a restart or crash
 
@@ -471,8 +522,9 @@ finishes. After five cut-offs it reads
 
 ### After an update
 
-The daemon started by an older Miso keeps running. If it is too old for the new
-one, `miso` asks before it restarts it. Restarting stops the work the daemon is
+If you install a newer Miso yourself, the daemon started by the older one keeps
+running until it restarts, or until a [check](#updates) finds the new binary. If it
+is too old for the new one, `miso` asks before it restarts it. Restarting stops the work the daemon is
 doing and keeps finished turns. Work that Miso 0.1.0 was doing does not continue.
 
 To let that work finish first, answer no, then close every older `miso` and any
@@ -1250,6 +1302,7 @@ verbosity = "normal"             # quiet | normal | verbose
 cursor = "block"                 # block | bar | underline
 cursor_blink = true              # false keeps the cursor steady
 flush_on_exit = false            # quitting prints the transcript to the shell
+update = "ask"                   # auto | ask | off; see Updates
 
 [permissions]
 shell = ["cargo test *", "npm run *"]
@@ -1417,7 +1470,7 @@ your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show), `cursor`, `cursor_blink` |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show), `cursor`, `cursor_blink`, [`update`](#updates) |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
@@ -1437,7 +1490,8 @@ The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/theme` or `/mode`, and from a resumed session. Theme,
 cursor, model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
 the permission lists and the tool limits apply on restart; the sandbox mode also applies on
-`/clear` or `/reload`, verbosity the next time miso starts, and `flush_on_exit` at quit. A field
+`/clear` or `/reload`, verbosity the next time miso starts, and `flush_on_exit` at quit. The daemon acts on a new
+`update` value within an hour. A field
 whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling and `/plan` stay session-only.
