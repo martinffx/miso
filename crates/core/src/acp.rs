@@ -30,6 +30,12 @@ pub enum Update {
 /// The Agent owns one client for the lifetime of an external Session.
 pub trait AcpClient: Send + Sync {
     fn conversation(&self) -> &Conversation;
+    /// Change the model only after confirmation on this same conversation.
+    fn select_model<'a>(
+        &'a mut self,
+        model: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
     /// Send only this turn's input on the bound conversation.
     fn prompt(
         &self,

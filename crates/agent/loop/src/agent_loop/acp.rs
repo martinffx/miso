@@ -11,14 +11,35 @@ use miso_session::LiveSession;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-pub(crate) async fn run(
+use super::config_saves::{self, SaveQueue};
+use crate::config_owner::ConfigFollow;
+use miso_core::config::Setting;
+use miso_core::protocol::ProviderStatus;
+use miso_core::providers::SharedProviders;
+
+pub(crate) async fn run<P: Send + Sync + 'static>(
     mut live: LiveSession,
     mut client: Result<Box<dyn AcpClient>, String>,
     skills: Arc<SkillCatalog>,
+    config: ConfigFollow,
+    providers: SharedProviders<P>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut close: Option<RootClose>,
 ) -> Result<(), AgentError> {
-    let result = drive(&mut live, &mut client, &skills, &mut commands, &mut close).await;
+    let mut saves = SaveQueue::new(Some(config));
+    let result = drive(
+        &mut live,
+        &mut client,
+        &skills,
+        &mut commands,
+        &mut close,
+        &mut saves,
+        &providers,
+    )
+    .await;
+    while saves.unsettled() {
+        let _ = saves.next().await;
+    }
     commands.close();
     live.finish_request();
     while let Some(command) = commands.recv().await {
@@ -34,18 +55,24 @@ pub(crate) async fn run(
     result
 }
 
-async fn drive(
+async fn drive<P>(
     live: &mut LiveSession,
     client: &mut Result<Box<dyn AcpClient>, String>,
     skills: &SkillCatalog,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     close: &mut Option<RootClose>,
+    saves: &mut SaveQueue,
+    providers: &SharedProviders<P>,
 ) -> Result<(), AgentError> {
     loop {
         if close.as_mut().is_some_and(|c| c.ready(true, commands)) {
             return Ok(());
         }
         let command = tokio::select! {
+            Some(config) = saves.next() => {
+                live.change(|draft| draft.emit(LiveChange::Config(config)));
+                continue;
+            }
             command = commands.recv() => match command {
                 Some(command) => command,
                 None => return Ok(()),
@@ -73,7 +100,44 @@ async fn drive(
                 continue;
             }
         };
-        let input = submit(live, action, skills)?;
+        let save = matches!(action, Action::SetSetting(_));
+        match action {
+            Action::SetModel(model) | Action::SetSetting(Setting::Model(model)) => {
+                let request = if save {
+                    let Some(request) = config_saves::request(Setting::Model(model.clone()), live)
+                    else {
+                        live.finish_request();
+                        continue;
+                    };
+                    Some(request)
+                } else {
+                    None
+                };
+                if model.provider() != live.session().settings().model.provider() {
+                    live.fail_request("Open a new Session to change ACP profiles");
+                    continue;
+                }
+                if live.session().settings().model != model {
+                    if let Err(message) = agent.select_model(model.model()).await {
+                        live.fail_request(message);
+                        continue;
+                    }
+                    live.change(|draft| {
+                        draft.set_model(model);
+                        draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+                            agent.conversation().capabilities.clone(),
+                        ))));
+                    });
+                }
+                if let Some(request) = request {
+                    saves.commit(request);
+                }
+                live.finish_request();
+                continue;
+            }
+            _ => {}
+        }
+        let input = submit(live, action, skills, providers)?;
         live.finish_request();
         if let Some(text) = input {
             // The request is one batch. Only after finish_request has released it
@@ -259,10 +323,11 @@ fn publish(live: &mut LiveSession, update: Update) -> Result<(), String> {
     Ok(())
 }
 
-fn submit(
+fn submit<P>(
     live: &mut LiveSession,
     action: Action,
     skills: &SkillCatalog,
+    providers: &SharedProviders<P>,
 ) -> Result<Option<String>, AgentError> {
     let (text, piped) = match action {
         Action::SubmitComposer { text, .. } => (text, None),
@@ -274,6 +339,24 @@ fn submit(
     };
     let mut message = match resolve_submission(&text, skills) {
         Ok(ResolvedSubmission::UserInput(message)) => message,
+        Ok(ResolvedSubmission::Builtin(command @ (Builtin::ChooseModel | Builtin::OpenConfig))) => {
+            let current = live.session().settings().model.provider();
+            let entries = providers
+                .statuses()
+                .into_iter()
+                .map(|(kind, status)| ProviderStatus {
+                    current: kind == current,
+                    kind,
+                    status,
+                })
+                .collect();
+            live.record_outcome(if matches!(command, Builtin::ChooseModel) {
+                Outcome::Providers(entries)
+            } else {
+                Outcome::Config(entries)
+            });
+            return Ok(None);
+        }
         Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => {
             live.record_outcome(Outcome::Exit);
             return Ok(None);

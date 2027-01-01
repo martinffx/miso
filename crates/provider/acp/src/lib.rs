@@ -25,6 +25,8 @@ pub struct AcpClient {
     process: Process,
     conversation: Conversation,
     command: String,
+    selector: Option<String>,
+    default_model: Option<String>,
 }
 
 impl AcpClient {
@@ -40,7 +42,9 @@ impl AcpClient {
             .await
             .unwrap_or(Err("ACP startup timed out"));
         match result {
-            Ok(conversation) => Ok(Self {
+            Ok((conversation, selector, default_model)) => Ok(Self {
+                selector,
+                default_model,
                 process,
                 conversation,
                 command: profile.command().to_owned(),
@@ -64,6 +68,37 @@ impl AcpClient {
 impl miso_core::acp::AcpClient for AcpClient {
     fn conversation(&self) -> &Conversation {
         self.conversation()
+    }
+
+    fn select_model<'a>(
+        &'a mut self,
+        model: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let model = if model == "default" {
+                self.default_model
+                    .as_deref()
+                    .ok_or_else(|| format!("{}: no default model advertised", self.command))?
+            } else {
+                model
+            };
+            let mut capabilities = self.conversation.capabilities.clone();
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                select_model(
+                    &self.process.connection,
+                    self.conversation.session_id.as_str(),
+                    self.selector.as_deref(),
+                    model,
+                    &mut capabilities,
+                ),
+            )
+            .await
+            .unwrap_or(Err("model selection timed out"))
+            .map_err(|why| format!("{}: {why}", self.command))?;
+            self.conversation.capabilities = capabilities;
+            Ok(())
+        })
     }
 
     fn prompt(
@@ -141,7 +176,7 @@ async fn negotiate(
     cx: &ConnectionTo<Agent>,
     cwd: &Path,
     model: &str,
-) -> Result<Conversation, &'static str> {
+) -> Result<(Conversation, Option<String>, Option<String>), &'static str> {
     let init = cx
         .send_request(InitializeRequest::new(ProtocolVersion::V1))
         .block_task()
@@ -166,31 +201,55 @@ async fn negotiate(
         .map_err(failure)?;
     let session_id = AcpSessionId::try_from(new.session_id.to_string())?;
     let options = new.config_options.unwrap_or_default();
-    let selector = read_models(&options, &mut capabilities);
+    let selector = read_models(&options, &mut capabilities).map(|o| o.id.to_string());
+    let default_model = capabilities.current_model.clone();
     if model != "default" {
-        let option = selector
-            .filter(|_| capabilities.models.iter().any(|id| id == model))
-            .ok_or("agent does not advertise the requested model")?;
-        if capabilities.current_model.as_deref() != Some(model) {
-            let request =
-                SetSessionConfigOptionRequest::new(new.session_id, option.id.clone(), model);
-            let updated = cx.send_request(request).block_task().await.map_err(|e| {
-                if e.code == ErrorCode::AUTH_REQUIRED {
-                    failure(e)
-                } else {
-                    "agent rejected the model selection"
-                }
-            })?;
-            read_models(&updated.config_options, &mut capabilities);
-            if capabilities.current_model.as_deref() != Some(model) {
-                return Err("agent did not confirm the requested model");
-            }
-        }
+        select_model(
+            cx,
+            session_id.as_str(),
+            selector.as_deref(),
+            model,
+            &mut capabilities,
+        )
+        .await?;
     }
-    Ok(Conversation {
-        session_id,
-        capabilities,
-    })
+    Ok((
+        Conversation {
+            session_id,
+            capabilities,
+        },
+        selector,
+        default_model,
+    ))
+}
+
+async fn select_model(
+    cx: &ConnectionTo<Agent>,
+    session_id: &str,
+    selector: Option<&str>,
+    model: &str,
+    capabilities: &mut RuntimeCapabilities,
+) -> Result<(), &'static str> {
+    if capabilities.current_model.as_deref() == Some(model) {
+        return Ok(());
+    }
+    let selector = selector
+        .filter(|_| capabilities.models.iter().any(|id| id == model))
+        .ok_or("agent does not advertise the requested model")?;
+    let request =
+        SetSessionConfigOptionRequest::new(session_id.to_owned(), selector.to_owned(), model);
+    let updated = cx.send_request(request).block_task().await.map_err(|e| {
+        if e.code == ErrorCode::AUTH_REQUIRED {
+            failure(e)
+        } else {
+            "agent rejected the model selection"
+        }
+    })?;
+    read_models(&updated.config_options, capabilities);
+    if capabilities.current_model.as_deref() != Some(model) {
+        return Err("agent did not confirm the requested model");
+    }
+    Ok(())
 }
 
 fn read_models<'a>(

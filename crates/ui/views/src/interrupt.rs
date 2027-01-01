@@ -54,6 +54,20 @@ pub(crate) struct Press {
 /// prompt's. A question is never interrupted: its own Esc declines it.
 fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptAction> {
     let head = head.filter(|_| drawn)?;
+    if !head.external.is_empty() {
+        let (Owner::Child(id) | Owner::Root(id)) = head.owner;
+        return Some(
+            if head
+                .external
+                .iter()
+                .any(|(_, state)| *state == ItemState::Open)
+            {
+                InterruptAction::CancelTurn(id)
+            } else {
+                InterruptAction::Nothing
+            },
+        );
+    }
     // Every call of a child is already decided and its decisions are on their way: a repeated
     // Esc must neither send them again nor fall through and cancel the root's turn.
     if matches!(head.owner, Owner::Child(_))

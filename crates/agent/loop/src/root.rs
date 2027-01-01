@@ -233,6 +233,8 @@ impl<P: Provider + Send + Sync + 'static> Root<P> {
                     self.live_session,
                     client,
                     self.context.skills.clone(),
+                    self.config,
+                    self.providers,
                     command_rx,
                     self.close,
                 ));
