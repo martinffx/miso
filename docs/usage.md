@@ -385,6 +385,9 @@ not rewritten or deleted.
 
 ### After a restart or crash
 
+Once started, the daemon keeps running in the background after you close every
+terminal, until something stops it.
+
 `/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
 in the middle of whatever it is doing. The next daemon carries that work on, for
 main and Subagents, even with no terminal attached, so **it can spend tokens and
@@ -438,8 +441,8 @@ one, `miso` asks before it restarts it. Restarting stops the work the daemon is
 doing and keeps finished turns. Work that Miso 0.1.0 was doing does not continue.
 
 To let that work finish first, answer no, then close every older `miso` and any
-editor using it. The daemon exits five minutes after its work ends, and each new
-`miso` you try starts the five minutes again.
+editor using it. A daemon older than 0.2.0 exits five minutes after its work ends,
+and each new `miso` you try starts the five minutes again.
 
 `miso -p` and `miso acp` do not ask. They fail and tell you to run `miso` in a
 terminal.

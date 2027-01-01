@@ -32,10 +32,6 @@ _Avoid_: State directory, temp directory.
 The exclusive hold that makes one Daemon the only one for a Runtime Directory. It is held for as long as that Daemon runs and is free once it has stopped.
 _Avoid_: Pid file, daemon lock.
 
-**Idle Grace**:
-How long the Daemon stays up with no Client connected and no root executing before it exits. It does not begin before the Daemon has taken up the cut-off work it found when it started.
-_Avoid_: Idle timeout, keep-alive.
-
 **Host**:
 The process-wide state shared by every root Session a process runs: config, auth, Providers and Modes.
 _Avoid_: Global state.

@@ -150,8 +150,9 @@ impl SessionRegistry {
         })
     }
 
-    // review-decision: live_roots is read by the Daemon's idle exit (daemon/process.rs) and by the registry tests — a root is live exactly while a Client holds it or work executes, so idle exit and the tests observe roots starting and stopping through the same query.
+    // review-decision: live_roots is only read by the registry's tests (directly and through `Fixture::roots`), which is why it is `cfg(test)` — a root is live exactly while a Client holds it or work executes, so the tests observe roots starting and stopping through the one query the registry itself uses to decide a root is done.
     /// The ids of the roots the registry holds now, whatever their state.
+    #[cfg(test)]
     pub(crate) fn live_roots(&self) -> Vec<Uuid> {
         self.0.roots.lock().keys().copied().collect()
     }
