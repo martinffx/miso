@@ -31,7 +31,7 @@ pub(crate) async fn external_child(
     mut commands: mpsc::UnboundedReceiver<Command>,
     client: Box<dyn miso_core::acp::AcpClient>,
     mut live: LiveSession,
-    prompt: String,
+    prompt: Option<String>,
     handoff: ChildHandoff,
 ) -> Result<Session, AgentError> {
     let result = run_external(&mut live, &*client, prompt, &mut commands, &handoff).await;
@@ -62,29 +62,52 @@ pub(crate) async fn external_child(
 async fn run_external(
     live: &mut LiveSession,
     client: &dyn miso_core::acp::AcpClient,
-    text: String,
+    mut input: Option<String>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     handoff: &ChildHandoff,
 ) -> Result<(), AgentError> {
-    live.change(SessionDraft::start_assistant_turn)?;
-    live.last_saved()
+    let skills = Default::default();
+    loop {
+        // Only a new conversation needs the definition and original Assignment.
+        // A resumed CLI already has its context. Deliver only newly queued turns.
+        let text = if let Some(first) = input.take() {
+            live.change(SessionDraft::start_assistant_turn)?;
+            first
+        } else {
+            let mut draft = live.draft();
+            let ids = draft.apply_certain_decider(Session::select_ready_user_turns);
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let text = ids
+                .into_iter()
+                .map(|id| draft.session().user_turn(id).expect("selected a User Turn"))
+                .map(|turn| turn.text())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            draft.accept_submitting_turn_on_first_provider_event()?;
+            live.commit_or_report(draft);
+            text
+        };
+        live.last_saved()
+            .await
+            .map_err(|error| AgentError::Other(error.to_string()))?;
+        let end = super::acp::prompt(
+            live,
+            client,
+            text,
+            &skills,
+            commands,
+            &mut None,
+            Some(handoff),
+        )
         .await
-        .map_err(|error| AgentError::Other(error.to_string()))?;
-    let end = super::acp::prompt(
-        live,
-        client,
-        text,
-        &Default::default(),
-        commands,
-        &mut None,
-        Some(handoff),
-    )
-    .await
-    .map_err(AgentError::Other)?;
-    if matches!(end, super::acp::End::Finished) {
+        .map_err(AgentError::Other)?;
+        if !matches!(end, super::acp::End::Finished) {
+            return Ok(());
+        }
         live.change(super::assistant_turns::finalize)?;
     }
-    Ok(())
 }
 
 /// Starts one fresh delegated assignment and returns only after its terminal outcome is applied
@@ -162,7 +185,11 @@ pub(crate) fn queue_message(
                 piped: None,
                 plan: None,
             };
-            let loads = message_needs_preparation(&text, catalog);
+            // The CLI resolves file mentions. Miso sends the user's literal text.
+            let loads = matches!(
+                draft.session().runtime(),
+                miso_core::types::SessionRuntime::Native
+            ) && message_needs_preparation(&text, catalog);
             (text, loads)
         }
         Sender::UserShellCall => {

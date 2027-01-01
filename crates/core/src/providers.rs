@@ -31,11 +31,14 @@ pub trait Providers: Send + Sync {
 
     /// Resolve the profile now, before native credential lookup. Only polling the returned
     /// future launches the CLI, after the Agent has checked the Subagent's restrictions.
+    /// Reopen a recorded ID in place. Failure leaves the previous Assignment
+    /// intact. Only a fresh child can create a conversation.
     fn start_acp_child(
         &self,
         _model: &crate::config::ModelId,
         _workspace: &std::path::Path,
         _env: &crate::project::ClientEnv,
+        _resume: Option<&crate::types::AcpSessionId>,
     ) -> Option<ProviderFuture<'_, Box<dyn crate::acp::AcpClient>>> {
         None
     }

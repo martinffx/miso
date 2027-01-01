@@ -212,14 +212,15 @@ pub(super) async fn prompt(
                 result = &mut response => break result,
                 cmd = commands.recv() => {
                     let routed = match cmd {
-                        Some(delivery @ Command::Deliver(_)) if handoff.is_some() => {
-                            super::root_subagents::answer_drained(delivery, live, handoff);
-                            continue;
-                        }
                         Some(cmd) => route_command(None, skills, cmd, live).await,
                         None => Some(Routed::Shutdown),
                     };
                     match routed {
+                        Some(Routed::Message(message)) if handoff.is_some() => {
+                            super::child_run::accept_message(live, &message, None)
+                                .map_err(|e| e.to_string())?;
+                            continue;
+                        }
                         Some(Routed::Shutdown) => true,
                         Some(Routed::Action(Action::Cancel { .. })) => false,
                         Some(Routed::Action(Action::ExternalPermission { request_id, option_id })) => {
