@@ -91,7 +91,8 @@ impl PickerState {
     }
 
     pub(crate) fn visible_items(&self) -> Vec<&PickerItem> {
-        if self.kind == PickerKind::Files {
+        // The Composer Pickers hand over their rows already ranked.
+        if matches!(self.kind, PickerKind::Files | PickerKind::Commands) {
             return self.items.iter().collect();
         }
 
@@ -165,7 +166,7 @@ impl PickerState {
 }
 
 /// How well `query` (lowercase) names `item`: 0 exact, 1 prefix, 2 anything else. The name is the
-/// value or the label without its leading `/`, so commands, skills and models all rank.
+/// value or the label without its leading `/`.
 fn name_rank(item: &PickerItem, query: &str) -> u8 {
     [item.value.as_str(), item.label.as_str()]
         .into_iter()
@@ -204,7 +205,7 @@ mod tests {
 
     #[test]
     fn filtering_narrows_items_predictably() {
-        let mut picker = PickerState::new(PickerKind::Commands, items());
+        let mut picker = PickerState::new(PickerKind::Themes, items());
         for ch in "theme".chars() {
             picker.append_query(ch);
         }
@@ -275,7 +276,7 @@ mod tests {
 
     #[test]
     fn set_query_filters_like_typing_and_the_same_query_keeps_the_selection() {
-        let mut picker = PickerState::new(PickerKind::Commands, items());
+        let mut picker = PickerState::new(PickerKind::Themes, items());
         picker.set_query("e");
         picker.select_next();
         let moved = picker.selected();

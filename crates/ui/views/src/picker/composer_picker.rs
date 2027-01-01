@@ -3,8 +3,9 @@
 //! Composer edited the draft.
 
 use super::{Open, Picker};
-use crate::slash::PickerState;
+use crate::ranking::{Row, rank};
 use crate::slash::catalog::command_catalog;
+use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
 use miso_core::command::registry::{
     RecognizedSlash, SkillLookup, SlashCommandId, recognize, skill_named_by,
@@ -36,6 +37,8 @@ pub(super) struct CommandPicker {
     /// What follows the command in the draft. Escape puts it back, and a built-in leaves it.
     pub(super) rest: String,
     pub(super) preview: Preview,
+    /// Every command, in catalogue order; `state` holds the rows for its query.
+    pub(super) catalog: Vec<PickerItem>,
     /// Values of the built-in rows; every other row is a Skill.
     pub(super) builtins: HashSet<String>,
     /// The draft the Picker last wrote or read; another one is an edit to take the query from.
@@ -60,6 +63,35 @@ impl CommandPicker {
             _ => Choice::Insert(self.committed_token()),
         }
     }
+}
+
+/// The rows of `catalog` for `query`: those whose name matches, best first and then shortest; when
+/// no name does, those whose description contains the query. With no query, all of them as listed.
+fn command_rows(catalog: &[PickerItem], query: &str) -> PickerState {
+    let wanted = query.trim().to_lowercase();
+    let items = if wanted.is_empty() {
+        catalog.to_vec()
+    } else {
+        let names = catalog.iter().map(|item| Row {
+            name: &item.value,
+            frecency: 0.0,
+            last: false,
+        });
+        let length = |at: usize| catalog[at].value.chars().count();
+        let named = rank(query, names, |_| 0, |a, b| length(a).cmp(&length(b)));
+        if named.is_empty() {
+            catalog
+                .iter()
+                .filter(|item| item.description.to_lowercase().contains(&wanted))
+                .cloned()
+                .collect()
+        } else {
+            named.into_iter().map(|at| catalog[at].clone()).collect()
+        }
+    };
+    let mut state = PickerState::new(PickerKind::Commands, items);
+    state.set_query(query);
+    state
 }
 
 /// What separates the command from `rest`: nothing when either side already has the space.
@@ -144,12 +176,11 @@ impl Picker {
             None => (String::new(), draft.to_string()),
         };
         let catalog = command_catalog(&self.skills);
-        let mut state = PickerState::new(PickerKind::Commands, catalog.items);
-        state.set_query(&query);
         self.open = Some(Open::Commands(CommandPicker {
-            state,
+            state: command_rows(&catalog.items, &query),
             rest,
             preview: Preview::Query,
+            catalog: catalog.items,
             builtins: catalog.builtins,
             synced: Arc::from(""),
         }));
@@ -214,7 +245,10 @@ impl Picker {
             return;
         };
         if let Some(Open::Commands(picker)) = self.open.as_mut() {
-            picker.state.set_query(&query);
+            // The same query keeps the rows, and so the highlight.
+            if query != picker.state.query() {
+                picker.state = command_rows(&picker.catalog, &query);
+            }
             picker.preview = Preview::Query;
         }
         self.write(format!("/{query}"));
