@@ -161,7 +161,11 @@ async fn a_pick_moves_only_the_caller_and_only_after_the_cli_confirms_the_model(
     let table = r#"[providers.script]
 type = "acp"
 command = "/bin/sh"
-args = ["pick.sh"]"#;
+args = ["pick.sh"]
+[providers.locked]
+url = "https://locked.example.com/v1"
+endpoint = "responses"
+credential = "MISO_TEST_MISSING_LOCKED_KEY""#;
     let config: miso_core::config::Config = toml::from_str(table).unwrap();
     let original_default = f.registry.config_state_for_test().effective_model();
     let mut config = config;
@@ -242,6 +246,17 @@ done
         f.registry.config_state_for_test().effective_model() == model("script/two")
     })
     .await;
+    let locked = caller
+        .request(*next, Action::SetModel(model("locked/one")))
+        .await;
+    assert!(
+        matches!(&locked, Reply::Failed { message } if message.contains("MISO_TEST_MISSING_LOCKED_KEY")),
+        "{locked:?}"
+    );
+    assert_eq!(
+        outcome(&caller.submit(*next, "still on the CLI").await),
+        Some(&Outcome::UserTurn)
+    );
     f.registry
         .apply_reload(f.reloaded(Default::default()))
         .await

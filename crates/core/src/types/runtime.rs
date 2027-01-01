@@ -77,7 +77,6 @@ pub struct RuntimeCapabilities {
     pub resume: bool,
     pub load: bool,
     pub delegation: bool,
-    pub steering: bool,
 }
 
 impl Session {

@@ -77,14 +77,6 @@
                 "ProviderKind",
                 "Daemon runtime construction"
               ]
-            },
-            {
-              "name": "RuntimeKind",
-              "requirement": "Distinguish native calls from external sessions",
-              "consumers": [
-                "Root startup",
-                "Subagent launch"
-              ]
             }
           ],
           "grown_modules": [

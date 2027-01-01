@@ -119,3 +119,10 @@
 - **Recovery** Both Agent loops now use `agent_loop/resume.rs` to continue open Assignments in the child's recorded Mode. The native caller in `crates/agent/loop/src/agent_loop.rs` supplies its existing launch settings. The ACP caller in `agent_loop/acp/delegation.rs` also seeds the Coordinator's launch context at startup and updates it when Main changes model. Uncertain ACP Assignments still settle Interrupted.
 - **Evidence** Under `crates/daemon/server/src/server/tests/`, `acp.rs` reuses `following.rs`'s open child fixture. The reopened Main timed out waiting for the native child. After fixing recovery, a direct follow-up after the next restart failed because the Coordinator still lacked a launch context. The scripted CLI now receives one result for each Assignment.
 - **Source** Batch 3 recovery review and T4–T14 scope ruling.
+
+## Runtime selection at startup
+
+- **Selection** The Daemon factory matches `ProviderKind::Acp` directly. The stored Session binding takes priority. A Client disconnect can abandon an ACP launch. Explicit native picks require credentials before the Client moves. An ordinary open can still show a transcript with a setup hint.
+- **Evidence** T1's proposed `RuntimeKind` repeated the Provider Kind distinction. The Session Registry looked up a native pick before the factory looked it up again. A scripted switch to a profile with a missing credential now checks the error and submits another prompt on the original Session.
+- **Capabilities** The live `steering` flag had no producer or consumer. ACP Subagents queue messages at prompt boundaries as tested in T10.
+- **Source** Finish review and the runtime selection Resolver.
