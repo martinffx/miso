@@ -17,7 +17,12 @@ async fn the_agents_exit_revokes_the_relay_even_when_the_client_is_still_open() 
     let relay = Relay {
         executable: "/test/miso".into(),
         socket: "/tmp/example.socket".into(),
-        secret: "scripted-authorization".into(),
+        secret: agent
+            .cwd()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
         lease,
     };
     let client = AcpClient::main(
@@ -54,10 +59,11 @@ async fn only_main_offers_the_relay_and_an_ignored_offer_is_unavailable() {
         let env = ClientEnv::from_vars([("PATH", "/usr/bin:/bin"), (Relay::KEY, "untrusted")]);
         let (available, status) = watch::channel(false);
         let (_, calls) = mpsc::channel(1);
+        let expected = agent.cwd().file_name().unwrap().to_string_lossy();
         let relay = Relay {
             executable: "/test/miso".into(),
             socket: "/tmp/example.socket".into(),
-            secret: "scripted-authorization".into(),
+            secret: expected.to_string(),
             lease,
         };
         let mut client = AcpClient::main(
@@ -90,7 +96,7 @@ async fn only_main_offers_the_relay_and_an_ignored_offer_is_unavailable() {
         );
         assert_eq!(
             servers[0]["env"],
-            serde_json::json!([{"name":Relay::KEY,"value":"scripted-authorization"}])
+            serde_json::json!([{"name":Relay::KEY,"value":expected}])
         );
         client.close().await;
         assert!(revoked.await.is_err());

@@ -126,3 +126,9 @@
 - **Evidence** T1's proposed `RuntimeKind` repeated the Provider Kind distinction. The Session Registry looked up a native pick before the factory looked it up again. A scripted switch to a profile with a missing credential now checks the error and submits another prompt on the original Session.
 - **Capabilities** The live `steering` flag had no producer or consumer. ACP Subagents queue messages at prompt boundaries as tested in T10.
 - **Source** Finish review and the runtime selection Resolver.
+
+## Relay test credentials
+
+- **Evidence** The review scanner flagged two fixed test values in `crates/provider/acp/tests/client.rs`. Both came from scripted fixtures.
+- **Decision** Each scripted launch uses its temporary directory’s random name as the relay credential. The Main test checks that the relay receives that exact value. The exit test still checks revocation while the Client remains open.
+- **Source** Finish review and the credential scan Resolver.
