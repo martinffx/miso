@@ -196,6 +196,25 @@ mod tests {
     }
 
     #[test]
+    fn file_name_hits_ignore_case() {
+        let expected = [
+            "src/docs/README.md",
+            "readme-old.md",
+            "src/docs/MY_README.md",
+            "readme/notes.rs",
+        ];
+        let mut files = expected.map(file);
+        files.reverse();
+
+        let ranked = rank_file_references(&files, "readme");
+
+        assert_eq!(
+            ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
     fn path_queries_can_disambiguate_duplicate_basenames() {
         let files = vec![file("src/main.rs"), file("tests/main.rs")];
 

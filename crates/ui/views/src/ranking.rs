@@ -32,7 +32,8 @@ pub(crate) fn rank<'a>(
     let query = query.trim();
     let whole = Word::new(query);
     let words: Vec<Word> = query.split_whitespace().map(Word::new).collect();
-    // As for `@` paths, so that a `/` starts a word in the matcher's score too.
+    // Changes match quality only: `/` is the one delimiter (by default `,:;|` are too), and neither
+    // the start of a name nor a letter after a space scores above one after a `/`.
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
 
@@ -143,6 +144,11 @@ impl Word {
 
     /// Whether the word is in `name` from `start`, without gaps, as the matcher compares letters.
     fn is_at(&self, name: Utf32Str<'_>, start: usize) -> bool {
+        // ASCII names, nearly all of them, are compared as bytes.
+        if let (Utf32Str::Ascii(name), Utf32Str::Ascii(typed)) = (name, self.atom.needle_text()) {
+            let found = name.get(start..start + typed.len());
+            return found.is_some_and(|found| found.eq_ignore_ascii_case(typed));
+        }
         start + self.len() <= name.len()
             && self
                 .atom
@@ -151,7 +157,7 @@ impl Word {
                 .zip(start as u32..)
                 .all(|(typed, at)| {
                     let found = name.get(at);
-                    // The tables behind the other branch are searched for every letter.
+                    // Fast path: the functions below search a table for each letter.
                     if found.is_ascii() {
                         return found.to_ascii_lowercase() == typed;
                     }

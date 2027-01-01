@@ -189,3 +189,4 @@ mod commands;
 mod files;
 mod modal;
 mod models;
+mod ranking;
