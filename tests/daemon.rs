@@ -20,6 +20,8 @@
 
 #[path = "daemon/acp.rs"]
 mod acp;
+#[path = "daemon/commands.rs"]
+mod commands;
 #[path = "daemon/harness.rs"]
 mod harness;
 #[path = "daemon/stop.rs"]
@@ -425,27 +427,6 @@ fn after_a_shutdown_a_turnless_root_is_opened_new_and_a_root_with_a_turn_is_resu
         .expect("the root with a turn is resumed");
     let snapshot = reconnected.attach(with_turn);
     assert_eq!(user_turns(&snapshot)[0].0, "shutdown marker");
-}
-
-#[test]
-fn miso_auth_logout_shuts_a_running_daemon_down_so_the_next_one_reads_the_credentials() {
-    let home = Home::new();
-    home.write_auth_file(r#"{"openrouter": {"type": "api_key", "key": "sk-or-1"}}"#);
-    let mut daemon = home.spawn_daemon();
-    // Once a Client can hello, the daemon holds its Instance Lock.
-    home.client();
-
-    let output = home
-        .miso_command()
-        .args(["auth", "logout", "openrouter"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run miso auth");
-
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Restarted the Miso daemon"), "{stdout}");
-    daemon.wait_exit();
 }
 
 /// An empty or relative `XDG_DATA_HOME` is ignored, as the XDG spec says.

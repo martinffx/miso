@@ -63,8 +63,8 @@ same kind.
 | `/help` | Show available commands (`?` in an empty Composer does the same) |
 | `/clear` | Start a fresh Session |
 | `/quit` | Exit Miso |
-| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise). Unfinished work [continues](#after-a-restart-or-crash) when the daemon next starts |
-| `/restart` | Restart the daemon on this build (daemon build only) |
+| `/exit` | Exit Miso and stop the daemon. Other open terminals start it again; `miso stop` keeps it stopped. Unfinished work [continues](#after-a-restart-or-crash) when the daemon next starts |
+| `/restart` | Restart the daemon on this build |
 | `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
@@ -387,12 +387,29 @@ longer open that Session. It does not migrate anything older than v4:
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
 
+### The daemon
+
+Miso's work runs in a background daemon. `miso` and editors start it when they need
+it, and it keeps running after you close every terminal, until something stops it.
+
+| Command | What it does |
+| --- | --- |
+| `miso start` | Start the daemon without opening a terminal UI |
+| `miso stop` | Stop it, and say how many Sessions had unfinished work |
+| `miso restart` | Replace it with one from this Miso, for example after an update |
+| `miso status` | Show whether it runs, its version, its socket and its log. Exits 1 when it is not running |
+
+After `miso stop`, open terminals show `daemon stopped` and keep your draft. Sending a
+message starts the daemon again. An editor thread does the same with its next prompt.
+An editor with no thread open does not hear of the stop, so listing its Sessions can
+start the daemon.
+
+`miso stop` and `miso status` work with a broken `miso.toml`. The daemon does not start
+by itself when you log in.
+
 ### After a restart or crash
 
-Once started, the daemon keeps running in the background after you close every
-terminal, until something stops it.
-
-`/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
+`miso stop`, `miso restart`, `/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
 in the middle of whatever it is doing. The next daemon carries that work on, for
 main and Subagents, even with no terminal attached, so **it can spend tokens and
 change files while nobody is watching**.
