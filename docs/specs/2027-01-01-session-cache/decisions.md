@@ -60,6 +60,6 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 ## PR 1: the secret scan matched a line of code
 
-- **Answer:** Published. The scan before publication matched one line in two commits, `let token = self.next_token;` in `server/follow.rs`, where `token` was a `u64` counter that a later commit renames to `generation`. A hit blocks publication; this one was shown not to be a secret, and history could not be rewritten to remove it.
+- **Answer:** Published. The scan before publication matched one line of `server/follow.rs` in two commits: the follow counter, a `u64` then named "token", which a later commit renames to `generation`. An earlier wording of this entry quoted that line and matched too. A hit blocks publication; this one was shown not to be a secret, and history could not be rewritten to remove it.
 - **Why:** A scan of every unpublished commit, message, tree and blob, and of the merge against both parents, found no other match.
 - **Source:** `fix/resume-large-sessions`, before the first push.
