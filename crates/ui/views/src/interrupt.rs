@@ -4,7 +4,8 @@ use crate::prompt::Clock;
 use miso_core::protocol::Decision;
 use miso_core::types::ItemId;
 use miso_ui_store::agent::{
-    ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, waiting_kind,
+    ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, stopped,
+    waiting_kind,
 };
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::screen;
@@ -142,20 +143,26 @@ pub(crate) fn interrupt_action(
     if press.source == InterruptSource::CtrlC && has_draft && !submission_awaits {
         return InterruptAction::ClearDraft;
     }
+    // A stopped Daemon runs nothing: the work left on the Session is stale, so neither key tries
+    // to cancel it. Ctrl-C clears the draft or reaches the Exit Confirmation; Esc does nothing.
+    let halted = stopped(agent).is_some();
     if let Some(viewed) = ui.select(|state| screen::current(agent, state).viewed()) {
         return match press.source {
+            // A Subagent of a stopped Daemon cannot be stopped: nothing of it runs.
+            InterruptSource::CtrlC if halted => InterruptAction::Nothing,
             InterruptSource::CtrlC => InterruptAction::CancelViewed(viewed),
             InterruptSource::Esc => InterruptAction::LeaveView,
         };
     }
     // A delivery that woke an idle main reads as Idle, yet while a Provider Pause holds its call
     // there is a wait to stop.
-    let has_active_work = submission_awaits
-        || agent.root().is_some_and(|session| {
-            SessionTurn::of(session).summary.is_active()
-                || session.live().provider_pause().is_some()
-        })
-        || shown.is_active();
+    let has_active_work = !halted
+        && (submission_awaits
+            || agent.root().is_some_and(|session| {
+                SessionTurn::of(session).summary.is_active()
+                    || session.live().provider_pause().is_some()
+            })
+            || shown.is_active());
     // While a prompt is on screen Ctrl-C belongs to the prompt or the Composer, so the exit
     // confirmation is not armed here.
     let may_exit = press.source == InterruptSource::CtrlC && waiting_kind(agent.state()).is_none();

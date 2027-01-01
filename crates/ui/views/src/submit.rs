@@ -5,7 +5,9 @@ use crate::activity::activity_props;
 use miso_core::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use miso_core::prompt::PLAN_MODE_ID;
 use miso_ui_components::Activity;
-use miso_ui_store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
+use miso_ui_store::agent::{
+    SubmissionSource, agent_gone, auto_approval, composer_free, stopped, yolo,
+};
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
 use miso_ui_store::ui::{ConfigTab, PickerRequest, UiAction, UsageTab, permissions_open};
@@ -40,6 +42,20 @@ fn plan_task(text: &str) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// Whether `text` is a built-in that changes a Daemon setting rather than being a message the
+/// Agent acts on. These are refused while the Daemon is stopped: only a submission wakes it.
+fn is_daemon_setting(text: &str) -> bool {
+    matches!(
+        recognize(text),
+        RecognizedSlash::Command(resolved)
+            if resolved.args.trim().is_empty()
+                && matches!(
+                    resolved.command.id,
+                    SlashCommandId::Model | SlashCommandId::Config
+                )
+    )
 }
 
 /// The UI a pure-UI built-in opens, or `None` for anything the Agent acts on, including a
@@ -158,8 +174,15 @@ pub fn send_submission(
         return false;
     }
     let is_quit = miso_core::command::registry::is_quit(&text);
-    let gone = agent_gone(agent.borrow().state());
-    let sent = !(gone && is_quit) && {
+    // The settings `/model` and `/config` change are the Daemon's: a stopped Daemon takes none of
+    // them, and only a submission wakes it. The draft stays, so the command is there to run again.
+    if is_daemon_setting(&text) && stopped(&agent.borrow()).is_some() {
+        agent.borrow_mut().refuse_while_stopped();
+        return false;
+    }
+    // `/quit` needs no Daemon, so it does not wake a stopped one.
+    let unreachable = agent_gone(agent.borrow().state()) || stopped(&agent.borrow()).is_some();
+    let sent = !(unreachable && is_quit) && {
         let mut agent = agent.borrow_mut();
         match task {
             Some(task) => agent.submit_plan_task(task.to_owned(), source),
@@ -186,8 +209,35 @@ fn show_local_error(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: &
 
 /// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/plan`
 /// (`set_mode`), `/restart` and `/exit` call the Agent Store; the others only update UI state.
-/// False when the draft must be kept: the Mode `/plan` asks for could not be sent.
+/// False when the draft must be kept: the Mode `/plan` asks for could not be sent, or the action
+/// needed a Daemon that the user stopped. A stopped Daemon is never woken here: its refusal shows
+/// where the Daemon's errors show, and the draft stays for a retry.
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) -> bool {
+    // `/exit` quits locally whatever the Daemon is doing, and opens nothing.
+    if matches!(local, LocalBuiltin::Exit) {
+        // A stopped Daemon has nothing to stop: quitting asks no one, and starts no Daemon.
+        if stopped(&agent.borrow()).is_none() {
+            let _ = agent.borrow_mut().restart();
+        }
+        ui.borrow_mut().dispatch(UiAction::Quit(true));
+        return true;
+    }
+    // These send a Command at once: a stopped Daemon takes none of them, and only a submission
+    // wakes it. A prompt that only opens (`/trust`, `/mcp`) opens locally; the store refuses the
+    // Command its answer sends, and the prompt says so.
+    let needs_the_daemon = matches!(
+        local,
+        LocalBuiltin::Plan
+            | LocalBuiltin::Reload
+            | LocalBuiltin::Restart
+            | LocalBuiltin::Yolo
+            | LocalBuiltin::Auto
+    );
+    if needs_the_daemon && stopped(&agent.borrow()).is_some() {
+        // No optimistic success: the refusal shows and the draft stays.
+        agent.borrow_mut().refuse_while_stopped();
+        return false;
+    }
     match local {
         LocalBuiltin::Plan => return agent.borrow_mut().set_mode(PLAN_MODE_ID.into()),
         LocalBuiltin::Reload => {
@@ -200,10 +250,7 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
                 show_local_error(agent, ui, "could not ask the daemon to restart");
             }
         }
-        LocalBuiltin::Exit => {
-            let _ = agent.borrow_mut().restart();
-            ui.borrow_mut().dispatch(UiAction::Quit(true));
-        }
+        LocalBuiltin::Exit => unreachable!("handled above"),
         LocalBuiltin::Yolo => {
             let on = !yolo(&agent.borrow());
             agent.borrow_mut().set_yolo(on);
@@ -273,6 +320,16 @@ mod tests {
         /// The connection to the Agent drops and cannot be made again.
         fn disconnect(&self) {
             miso_ui_store::test_support::disconnect(&self.wire, &mut self.agent.borrow_mut());
+        }
+
+        /// The Daemon said it is stopping because the user asked it to (`miso stop`).
+        fn stop(&self) {
+            self.wire.arrive(miso_client::Inbound::Message(
+                miso_client::ServerMessage::DaemonStopped,
+            ));
+            self.agent.borrow_mut().drain_inbound();
+            self.agent.borrow_mut().pin_root();
+            assert!(self.agent.borrow().is_stopped());
         }
     }
 
@@ -627,6 +684,7 @@ mod tests {
     }
 
     mod plan;
+    mod stop;
 
     #[test]
     fn auto_with_arguments_is_submitted_to_the_agent() {

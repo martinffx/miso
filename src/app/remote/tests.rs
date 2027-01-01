@@ -18,7 +18,7 @@ use miso_core::config::{ProviderId, ProviderTable};
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::{SessionEvent, SessionField};
 use miso_core::types::{LiveChange, Session};
-use miso_ui_store::agent::mode;
+use miso_ui_store::agent::{SubmissionSource, mode};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -980,5 +980,47 @@ fn a_daemon_from_another_build_adds_that_yolo_may_be_off() {
             "the daemon is from another miso (99.0.0+newer); /restart to update; \
              yolo may be off until then"
         )
+    );
+}
+
+/// A Daemon that stops when the user asks it to (`miso stop`): it seats the Client, sends the
+/// deliberate-stop notice and its connection ends. Nothing is listening afterwards, so a wake
+/// cannot start one (the launcher refuses), as when a user stopped it for good.
+#[test]
+fn a_stopped_daemon_stays_disconnected_and_a_failed_wake_ends_nothing() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        conn.send(&ServerMessage::DaemonStopped);
+        // The connection ends here: the script returns and drops the stream.
+    });
+    let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    drain_until(&mut app, |app| app.store.is_stopped());
+    assert!(app.store.is_stopped(), "the stop notice reached the store");
+    assert_eq!(app.ended.reason(), None);
+
+    // The connection's EOF follows; it must not reconnect for a Daemon the user stopped.
+    let calls_after_stop = daemon.calls().len();
+    thread::sleep(Duration::from_millis(50));
+    app.store.drain_inbound();
+    assert!(app.store.is_stopped(), "the EOF did not reconnect");
+    assert_eq!(
+        daemon.calls().len(),
+        calls_after_stop,
+        "nothing was sent after the stop"
+    );
+
+    // A submission wakes no Daemon (the launcher refuses) and the app is left running, so the
+    // draft can be sent again once one is listening.
+    assert!(
+        app.store
+            .submit("hello".into(), SubmissionSource::Picker)
+            .is_none()
+    );
+    assert!(app.store.is_stopped(), "the store stays stopped");
+    assert_eq!(
+        app.ended.reason(),
+        None,
+        "a failed wake leaves the app running"
     );
 }

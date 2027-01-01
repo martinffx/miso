@@ -5,6 +5,14 @@
 //!
 //! A Session with no turns has no log to resume, so the Daemon cannot bring it back, and it is not
 //! opened again under a new id: the thread ends and says to start a new thread.
+//!
+//! The one exception is a deliberate stop (`miso stop`). The notice of it ends everything the
+//! thread was running and leaves it `Stopped`, with no connection and the editor's queue alive. The
+//! editor's next prompt wakes it before it is submitted: the thread opens a fresh Session at the
+//! Workspace Root it has, which is the Session it already followed when that has a log to load, and
+//! follows it from a fresh Snapshot. A Session with no turns is opened as `New`, so the Daemon gives
+//! it another id; the editor's id stays what the thread is keyed by and what every notification
+//! names.
 
 use std::io;
 use std::sync::Arc;
@@ -17,9 +25,10 @@ use super::options::Read;
 use super::{Input, Owner, Stop};
 use crate::threads::off_thread;
 use miso_client::{
-    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
+    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
+    Snapshot,
 };
-use miso_client::{Client as Daemon, Receiving};
+use miso_client::{Client as Daemon, Inbound, Receiving};
 use miso_client::{Gap, RootLoop, Target};
 use miso_core::protocol::RequestId;
 
@@ -59,9 +68,64 @@ pub(super) enum Recovery {
     /// `open` is out under this id; the `attach` follows its answer.
     Opening(RequestId),
     Attaching(RequestId, RootLoop),
+    /// The Daemon said it is stopping (`miso stop`), and the thread waits for the editor's next
+    /// prompt with nothing open on the Daemon. The notice ends every running prompt and change of an
+    /// option: a new Daemon would not answer them. No call of this thread is outstanding, and an
+    /// event of the connection that was closed is not acted on.
+    Stopped,
 }
 
 impl Owner {
+    /// The Daemon said it is stopping (`miso stop`): the thread stays disconnected until the
+    /// editor sends its next prompt. Everything the thread was running ends with `reason`, every
+    /// request the editor was asked is withdrawn, and no event of this connection is acted on
+    /// after its notice.
+    pub(super) fn stopped(&mut self, reason: &str) {
+        self.recovery = Recovery::Stopped;
+        self.fail_running(reason);
+        self.requests.withdraw_all();
+    }
+
+    /// The thread waits for the editor's next prompt, with nothing open on the Daemon.
+    pub(super) fn is_stopped(&self) -> bool {
+        self.recovery == Recovery::Stopped
+    }
+
+    /// The editor sent a prompt while the thread was stopped: connects to the Daemon again and
+    /// follows the Session it opens from a fresh Snapshot, so that the prompt is submitted to it
+    /// and not to a Daemon that is gone. A Session with no turns has no log to open again, so it is
+    /// opened as a new one: the Daemon gives it another id, which the editor is not told of, for the
+    /// id it wrote stays the thread's. The thread stays stopped if this fails, so that the next
+    /// prompt can try again.
+    pub(super) async fn wake(&mut self) -> Result<(), Stop> {
+        let open = if self.resumable().is_ok() {
+            self.resume()
+        } else {
+            self.reach.open.clone()
+        };
+        let snapshot = self.connect_again(open).await?;
+        // Nothing waits on the loop that was running: the notice ended every prompt and change of
+        // an option it left open, and the Snapshot has started another.
+        self.resnapshot(snapshot, RootLoop::LoadedAgain)
+    }
+
+    /// Connects to the Daemon at the thread's target and opens `open` on it, which answers with
+    /// the Session as the Daemon holds it now. The reader and the writer of the connection are
+    /// replaced: dropping the old outbox closes it.
+    async fn connect_again(&mut self, open: OpenParams) -> Result<Snapshot, Stop> {
+        let target = self.reach.target.clone();
+        let seated = off_thread(move || miso_client::Client::open_session(&target, &open))
+            .await
+            .map_err(|error| Failure::Reconnect(error.message))?
+            .map_err(|error| Failure::Reconnect(error.to_string()))?;
+        let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
+        let (sending, receiving) = seated.client.split();
+        read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        self.outbox =
+            write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        Ok(*seated.snapshot)
+    }
+
     /// The root's feed cannot be followed: ask for a Snapshot.
     pub(super) fn gap(&mut self, gap: Gap) -> Result<(), Stop> {
         tracing::warn!(%gap, session = %self.id, "asking the daemon for a snapshot");
@@ -157,20 +221,11 @@ impl Owner {
             self.providers = Read::Wanted;
         }
         self.resumable()?;
-        let (target, open) = (self.reach.target.clone(), self.resume());
-        let seated = off_thread(move || miso_client::Client::open_session(&target, &open))
-            .await
-            .map_err(|error| Failure::Reconnect(error.message))?
-            .map_err(|error| Failure::Reconnect(error.to_string()))?;
-        let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
-        let (sending, receiving) = seated.client.split();
-        read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
-        // Dropping the old outbox closes the old connection.
-        self.outbox =
-            write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        let open = self.resume();
+        let snapshot = self.connect_again(open).await?;
         // The Daemon may have only dropped the connection, and then the same loop runs on. That
         // cannot be told here, so `LoadedAgain` ends nothing while a reply is open or being sent.
-        self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
+        self.resnapshot(snapshot, RootLoop::LoadedAgain)?;
         self.follow.prompts().unreached(&lost);
         Ok(())
     }
@@ -188,7 +243,9 @@ impl Owner {
 }
 
 /// Feeds what the Daemon sends to `feed` from a thread of its own. It ends with the connection,
-/// or when the owner is gone.
+/// or when the owner is gone. The notice that the Daemon is stopping is the last thing it
+/// forwards: the connection is closing, and what it ended with must not reach the owner as a
+/// disconnect after the owner has followed another connection.
 pub(super) fn read_daemon(
     mut receiving: Receiving,
     feed: mpsc::UnboundedSender<Input>,
@@ -197,7 +254,8 @@ pub(super) fn read_daemon(
         .name("miso-acp-reader".into())
         .spawn(move || {
             while let Some(inbound) = receiving.recv() {
-                if feed.send(Input::Daemon(inbound)).is_err() {
+                let stopped = matches!(&inbound, Inbound::Message(ServerMessage::DaemonStopped));
+                if feed.send(Input::Daemon(inbound)).is_err() || stopped {
                     break;
                 }
             }

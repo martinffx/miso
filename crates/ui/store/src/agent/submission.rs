@@ -1,6 +1,7 @@
 //! The Agent Store's submission slice: the submission awaiting the Agent's answer, and the Model
 //! ID picked and sent but not yet in the Session.
 
+use super::remote::SUBAGENT_GONE;
 use super::{AgentState, AgentStore};
 use crate::composer::DraftKind;
 use miso_core::command::registry::{RecognizedSlash, recognize};
@@ -63,13 +64,14 @@ pub fn pending_model(state: &AgentState) -> Option<&ModelId> {
 impl AgentStore {
     /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. It
     /// goes to the Subagent it was written in, unless it is a built-in, which acts on the whole
-    /// Session and goes to main. None when the Agent is gone: nothing is awaited, and the link
-    /// says so.
+    /// Session and goes to main. None when the Agent is gone, or when a Subagent the draft was
+    /// written for is no longer listed: nothing is awaited, and the refusal says why.
     pub fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
-        let to = match &source {
+        let written_for = match &source {
             SubmissionSource::Composer { agent, .. } if !is_session_wide(&text) => *agent,
             _ => None,
         };
+        let to = self.prepare_submission(written_for)?;
         self.submit_action(source, to, |submission_id| Action::SubmitComposer {
             submission_id,
             text,
@@ -79,12 +81,18 @@ impl AgentStore {
     /// Switches this Session to Plan Mode, without saving it, then sends `task` to main as the
     /// user's message, whichever agent `source` was written for. The Daemon takes requests in the
     /// order sent, so the turn runs in Plan Mode. None, with nothing awaited, when the Agent is
-    /// gone.
+    /// gone. A stopped Daemon is woken first, so the Mode switch reaches it too, and both
+    /// requests go to the root the wake opened.
     pub fn submit_plan_task(&mut self, task: String, source: SubmissionSource) -> Option<Uuid> {
-        if !self.set_mode(PLAN_MODE_ID.into()) {
+        let to = self.prepare_submission(None)?;
+        let switches_mode = match to {
+            Some(root) => self.dispatch_to(root, Action::SetMode(PLAN_MODE_ID.into())),
+            None => self.set_mode(PLAN_MODE_ID.into()),
+        };
+        if !switches_mode {
             return None;
         }
-        self.submit_action(source, None, |submission_id| Action::SubmitComposer {
+        self.submit_action(source, to, |submission_id| Action::SubmitComposer {
             submission_id,
             text: task,
         })
@@ -100,9 +108,34 @@ impl AgentStore {
             kind: DraftKind::Shell,
             agent,
         };
-        self.submit_action(source, agent, |submission_id| Action::SubmitShell {
+        let to = self.prepare_submission(agent)?;
+        self.submit_action(source, to, |submission_id| Action::SubmitShell {
             submission_id,
             command,
+        })
+    }
+
+    /// Prepares a submission written for `agent`: wakes a stopped Daemon, and settles where the
+    /// submission goes. Main resolves against the root the wake opened, and a Subagent's Session
+    /// id is kept only while the woke root still lists it: a draft is never quietly redirected to
+    /// main. Without a wake the destination is left as written, so the Daemon answers a draft
+    /// written for a Subagent that is gone, as before. `None` when the submission cannot go out,
+    /// with the draft kept and the refusal showing why.
+    ///
+    /// Returns the destination: `None` for main, whose root is the pinned one, unless the wake
+    /// just replaced it — then the destination is the root the wake opened.
+    fn prepare_submission(&mut self, agent: Option<Uuid>) -> Option<Option<Uuid>> {
+        let woken = self.is_stopped();
+        self.wake_for_submission().ok()?;
+        if woken && agent.is_some_and(|session| !self.knows_destination(Some(session))) {
+            self.refuse(SUBAGENT_GONE);
+            return None;
+        }
+        Some(match (agent, woken) {
+            // A wake replaced the root the frame pinned, and nothing pins mid-frame: main goes to
+            // the root the wake opened.
+            (None, true) => Some(self.main_destination()),
+            (written_for, _) => written_for,
         })
     }
 
@@ -113,11 +146,11 @@ impl AgentStore {
         action: impl FnOnce(Uuid) -> Action,
     ) -> Option<Uuid> {
         let id = Uuid::new_v4();
-        match to {
+        let sent = match to {
             Some(session) => self.dispatch_to(session, action(id)),
             None => self.dispatch(action(id)),
         };
-        if super::agent_error(&self.state).is_some() {
+        if !sent {
             return None;
         }
         self.state.awaiting = Some(AwaitingSubmission { id, source });

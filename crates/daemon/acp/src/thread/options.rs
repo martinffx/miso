@@ -11,6 +11,8 @@ use miso_core::protocol::{Action, Outcome, Reply, RequestId};
 
 /// The text with which a Client asks which providers are signed in.
 const CONFIG: &str = "/config";
+/// Why an option cannot be changed while the Daemon is stopped (`miso stop`).
+const STOPPED: &str = "the daemon stopped; send a prompt to start it again";
 
 /// Whether the providers' credentials were read, which decides the models the editor can pick.
 pub(super) enum Read {
@@ -47,11 +49,17 @@ impl Owner {
     }
 
     /// `session/set_config_option`: sends `action`, and answers `responder` with the reply to it.
+    /// A stopped thread has no Daemon to change anything on: the editor's next prompt connects
+    /// again, and the value it reads from the Session then is the one that applies.
     pub(super) fn change(
         &mut self,
         action: Action,
         responder: Responder<SetSessionConfigOptionResponse>,
     ) {
+        if self.is_stopped() {
+            let _ = responder.respond_with_error(internal(STOPPED));
+            return;
+        }
         let id = RequestId::new_v4();
         if self.send(id, action) {
             self.changes.insert(id, responder);

@@ -64,6 +64,9 @@ use miso_core::workspace::WorkspaceResolver;
 
 /// Why a thread that the editor opened again has ended.
 const REPLACED: &str = "this session was opened again";
+/// What the editor is told of a request the Daemon stopped answering: the Daemon said it is
+/// stopping (`miso stop`), so the thread waits for the editor's next prompt.
+const DAEMON_STOPPED: &str = "the daemon stopped";
 
 mod children;
 mod editor;
@@ -132,6 +135,17 @@ enum Stop {
 impl From<Failure> for Stop {
     fn from(failure: Failure) -> Self {
         Self::Failed(failure)
+    }
+}
+
+impl Stop {
+    /// Why the thread stopped, as the editor is told it.
+    fn why(self) -> String {
+        match self {
+            Self::Failed(failure) => failure.to_string(),
+            Self::Replaced => REPLACED.to_owned(),
+            Self::Quiet => "the editor closed its connection".to_owned(),
+        }
     }
 }
 
@@ -219,7 +233,9 @@ impl Thread {
     }
 
     /// `session/set_config_option`: the owner answers `responder` when the Daemon has. A change
-    /// that names no option or a value the option cannot take is refused here.
+    /// that names no option or a value the option cannot take is refused here. A thread whose
+    /// Daemon is stopped refuses it in the owner, which reaches it before any prompt sent after
+    /// the notice: one sent before it woke the thread, and finds the Daemon stopped.
     pub(super) fn set_option(
         &self,
         option: &SessionConfigId,
@@ -242,7 +258,8 @@ impl Thread {
         responder.respond_with_error(internal(reason))
     }
 
-    /// `session/cancel`, a notification: nobody is told if there is nothing to stop.
+    /// `session/cancel`, a notification: nobody is told if there is nothing to stop. A thread
+    /// whose Daemon is stopped has nothing to stop, and its owner sends nothing for it.
     pub(super) fn cancel(&self) {
         if let Some(reason) = self.failure() {
             tracing::info!(reason, "cancel for a thread that has ended");
@@ -396,7 +413,7 @@ impl Owner {
             };
             match input {
                 Some(Input::Daemon(inbound)) => self.daemon(inbound).await?,
-                Some(Input::Prompt { text, responder }) => self.prompt(text, responder)?,
+                Some(Input::Prompt { text, responder }) => self.prompt(text, responder).await?,
                 Some(Input::Cancel) => self.cancel(),
                 Some(Input::Change { action, responder }) => self.change(action, responder),
                 Some(Input::Replaced) => return Err(Stop::Replaced),
@@ -412,6 +429,11 @@ impl Owner {
     }
 
     async fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
+        // Nothing is sent while the thread waits for the editor's next prompt: what arrives is of
+        // the connection that was closed, and the prompt that wakes the thread opens another.
+        if self.is_stopped() {
+            return Ok(());
+        }
         match inbound {
             // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
@@ -438,6 +460,10 @@ impl Owner {
             }) => {
                 self.recovery_refused(id, &error.to_string())?;
                 self.refused(id, error.to_string());
+            }
+            Inbound::Message(ServerMessage::DaemonStopped) => {
+                tracing::info!(session = %self.id, "the daemon is stopping");
+                self.stopped(DAEMON_STOPPED);
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
@@ -475,8 +501,23 @@ impl Owner {
         Ok(())
     }
 
-    /// Submits the editor's text as a Composer Submission, as the TUI does.
-    fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
+    /// Submits the editor's text as a Composer Submission, as the TUI does. A thread that is
+    /// stopped (the Daemon said it is stopping) connects to the Daemon again first, so that the
+    /// prompt reaches the Daemon the editor talks to now. A wake that fails answers the prompt with
+    /// why and leaves the thread stopped, so a later prompt can try again.
+    async fn prompt(
+        &mut self,
+        text: String,
+        responder: Responder<PromptResponse>,
+    ) -> Result<(), Stop> {
+        if self.is_stopped()
+            && let Err(stop) = self.wake().await
+        {
+            let reason = stop.why();
+            tracing::warn!(%reason, session = %self.id, "could not connect to the daemon again");
+            let _ = responder.respond_with_error(internal(&reason));
+            return Ok(());
+        }
         let id = RequestId::new_v4();
         self.follow.begin(id, &text);
         self.answers.insert(id, responder);
@@ -492,8 +533,13 @@ impl Owner {
 
     /// `session/cancel`: stops the root's work, as the TUI's Stop does. It names the latest turn
     /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
-    /// too: the Daemon applies requests in the order they were sent.
+    /// too: the Daemon applies requests in the order they were sent. A stopped thread has nothing
+    /// to stop, and starting the Daemon again is the editor's next prompt's to do.
     fn cancel(&mut self) {
+        if self.is_stopped() {
+            tracing::info!(session = %self.id, "cancel while the daemon is stopped");
+            return;
+        }
         if !self.follow.prompts().is_open() && !running(self.follow.replicas().root()) {
             tracing::info!(session = %self.id, "cancel with nothing running");
             return;

@@ -62,3 +62,40 @@ fn an_unknown_result_settles_the_search_that_asked_for_it() {
 
     assert_eq!(rig.store.take_files(), Some(Vec::new()));
 }
+
+/// The notice of a deliberate stop is a line this build reads: the Daemon is stopping because
+/// the user asked it to, so the store holds its connection back. `stop.rs` covers what follows.
+#[test]
+fn the_notice_of_a_deliberate_stop_is_read() {
+    let mut rig = Rig::new();
+    let before = rig.session();
+
+    rig.receive(read(json!({
+        "jsonrpc": "2.0", "method": "daemon/stopped", "params": {},
+    })));
+
+    assert!(before.same(&rig.session()), "the Session is kept");
+    assert!(rig.calls().is_empty(), "no call was sent");
+    assert!(
+        rig.wire.reopened().is_empty(),
+        "the connection was not remade"
+    );
+    assert!(rig.store.is_stopped());
+}
+
+/// The answer to a deliberate `shutdown` is a line this build reads and ignores: the notice owns
+/// the stop, and the answer names no Session.
+#[test]
+fn stopping_is_an_answer_the_store_reads_and_ignores() {
+    let mut rig = Rig::new();
+    let before = rig.session();
+
+    rig.receive(answer(
+        Uuid::new_v4(),
+        ServerResult::Stopping { unfinished: 3 },
+    ));
+
+    assert!(before.same(&rig.session()));
+    assert_eq!(shown_error(&rig), None);
+    assert!(rig.wire.reopened().is_empty());
+}
