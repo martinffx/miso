@@ -132,7 +132,7 @@ impl AsRef<str> for SafeText {
 
 /// The terminal cells `ch` is drawn in. ratatui gives each halfwidth katakana sound mark a cell,
 /// which its Unicode width of zero leaves out.
-pub fn cells(ch: char) -> usize {
+pub(crate) fn cells(ch: char) -> usize {
     match ch {
         '\u{ff9e}' | '\u{ff9f}' => 1,
         _ => ch.width().unwrap_or(0),
@@ -146,6 +146,30 @@ pub fn width(text: &str) -> usize {
     text.graphemes(true)
         .map(|grapheme| grapheme.width() + marks(grapheme))
         .sum()
+}
+
+/// `text` cut to `room` cells, ending in `…` when anything was left out. It cuts between
+/// graphemes, so a kana keeps its sound mark.
+pub fn ellipsize(text: &str, room: usize) -> String {
+    if width(text) <= room {
+        return text.into();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut result = String::new();
+    let mut used = 0;
+    let span = ratatui::text::Span::raw(text);
+    for grapheme in span.styled_graphemes(ratatui::style::Style::default()) {
+        let next = width(grapheme.symbol);
+        if used + next > room - 1 {
+            break;
+        }
+        result.push_str(grapheme.symbol);
+        used += next;
+    }
+    result.push('…');
+    result
 }
 
 /// A row of wrapped text, with the part of its line it shows.

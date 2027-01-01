@@ -202,7 +202,7 @@ impl TextEditor {
     fn tab_spaces(&self) -> usize {
         let (row, col) = self.widget.cursor();
         let before: String = self.widget.lines()[row].chars().take(col).collect();
-        4 - text::width(&before) % 4
+        4 - text::width(&sanitize_terminal_text(&before)) % 4
     }
 
     /// Moves the cursor: `Visual` when it moved, else `NoChange`.
