@@ -374,6 +374,42 @@ fn tagged(text: &str, tag: &str) -> Vec<Value> {
 }
 
 #[test]
+fn progress_nudge_reaches_tool_only_calls_once_with_or_without_a_cached_process() {
+    use miso_core::projection::ProgressNudge;
+    let start = PromptProjection::new(
+        miso_core::prompt::SystemContext::from_prompt_body(""),
+        vec![PromptTurn::User {
+            content: "build".into(),
+        }],
+    );
+    let (_, mut seen) = replay(&start);
+    for event in tool_call("call", "read", "{}") {
+        seen.record(&event);
+    }
+    let mut turns = start.turns().to_vec();
+    turns.extend([
+        PromptTurn::ToolCall {
+            call_id: "call".into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+        },
+        PromptTurn::ToolOutput {
+            call_id: "call".into(),
+            output: "result".into(),
+        },
+    ]);
+    let projection = PromptProjection::new(start.system_context().clone(), turns)
+        .with_progress_nudge(ProgressNudge::Rewrites);
+    let nudge = projection.runtime_checklist_message().unwrap();
+    assert_eq!(replay(&projection).0.matches(&nudge).count(), 1);
+    let Next::Answer { results, text, .. } = seen.advance(&projection) else {
+        panic!("expected tool results");
+    };
+    assert_eq!(results[0].output, "result");
+    assert_eq!(text, Some(nudge));
+}
+
+#[test]
 fn the_checklist_follows_the_users_text_only_when_there_is_one() {
     use miso_core::projection::RuntimeContext;
     let projection = PromptProjection::new(

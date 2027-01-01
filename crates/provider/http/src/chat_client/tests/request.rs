@@ -282,6 +282,24 @@ fn user_context_read_snapshots_become_a_tool_pair_after_the_user_message() {
 }
 
 #[test]
+fn progress_nudge_reaches_chat_once_without_todos() {
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body("sys"),
+        vec![PromptTurn::User {
+            content: "hello".into(),
+        }],
+    )
+    .with_progress_nudge(miso_core::projection::ProgressNudge::Exploration);
+    let nudge = projection.runtime_checklist_message().unwrap();
+    let body = body_of(projection);
+    assert_eq!(messages(&body).len(), 3);
+    assert_eq!(
+        messages(&body)[2],
+        json!({"role": "user", "content": nudge})
+    );
+}
+
+#[test]
 fn runtime_checklist_is_the_last_user_message() {
     let todos = serde_json::from_value(json!([{"content":"ship","status":"todo"}])).unwrap();
     let projection = PromptProjection::new(

@@ -108,6 +108,39 @@ mod skill_and_todo_context;
 mod turn_projection;
 
 #[test]
+fn progress_nudges_are_transient_and_preserve_the_checklist() {
+    let base = PromptProjection::new(
+        SystemContext::from_prompt_body(""),
+        vec![PromptTurn::ToolOutput {
+            call_id: "call".into(),
+            output: "done".into(),
+        }],
+    );
+    assert_eq!(base.progress_nudge(), None);
+    assert_eq!(base.runtime_checklist_message(), None);
+    let nudged = base.clone().with_progress_nudge(ProgressNudge::Exploration);
+    let message = nudged.runtime_checklist_message().unwrap();
+    assert!(message.contains("20 minutes"));
+    assert_eq!(nudged.turns(), base.turns());
+    assert_eq!(nudged.system_context(), base.system_context());
+    assert_eq!(base.runtime_checklist_message(), None);
+
+    let context = RuntimeContext {
+        todos: serde_json::from_value(serde_json::json!([{"content":"ship","status":"todo"}]))
+            .unwrap(),
+    };
+    let pending = base.with_runtime_context(context);
+    let checklist = pending.runtime_checklist_message().unwrap();
+    let message = pending
+        .with_progress_nudge(ProgressNudge::Rewrites)
+        .runtime_checklist_message()
+        .unwrap();
+    assert!(message.contains(&checklist));
+    assert!(message.contains("rewritten the same file"));
+    assert!(!message.contains("20 minutes"));
+}
+
+#[test]
 fn runtime_checklist_message_is_sent_with_todos_or_to_close_a_request() {
     let user = PromptTurn::User {
         content: "hi".into(),

@@ -1359,10 +1359,10 @@ and `/agents` the child agents picker.
 
 ## Instruction files
 
-Miso loads `AGENTS.md` files once at startup and appends them to the Mode Prompt.
-They are runtime context only and are not saved in the Session. Order:
+Miso loads `AGENTS.md` files at startup and appends them to the prompt for each
+Session. They stay out of Session history. Miso assembles the instructions in this order.
 
-1. The active Mode Prompt
+1. The active Mode Prompt for main or the [Subagent instructions](#subagents) for a child
 2. `AGENTS.md` beside `miso.toml` (global: `$XDG_CONFIG_HOME/miso/AGENTS.md`, else
    `~/.config/miso/AGENTS.md`)
 3. `AGENTS.md` at the Git repository root
@@ -1372,7 +1372,7 @@ An Instruction File that cannot be read is skipped and logged (no banner warning
 
 ## Modes
 
-A Mode chooses the system prompt for future provider calls. Resuming a Session
+A Mode chooses the system prompt for main's future provider calls. Resuming a Session
 uses your configured Mode, except that work
 [cut off by a restart](#after-a-restart-or-crash) continues in the Mode it ran in.
 
@@ -1539,6 +1539,11 @@ current provider, model, reasoning effort, Mode, allowed tools, and loaded
 `AGENTS.md`. Each child starts with fresh context, without the root's conversation, and
 works through one Assignment at a time. Children cannot launch children or use `question`.
 
+Every child starts with Miso's built-in `subagent.md`. Miso appends the role
+instructions from the [custom agent](#custom-agents) body, if present, then the
+planning-only restriction in Plan Mode, then the loaded [instruction files](#instruction-files).
+The parent's configured Mode Prompt stays with main.
+
 The `subagent` tool takes an `action`:
 
 - `start` (`agent`, `description`, `prompt`) begins an assignment and returns the
@@ -1565,6 +1570,25 @@ opens one, the child answers its output, and main's transcript shows the
 command, not its output. Stopping the child kills the command and keeps its
 partial output. Built-in commands such as `/clear` or `/model` typed in a
 child's view act on main's Session, not the child's.
+
+### Progress nudges
+
+Every Subagent, including a custom agent, gets guidance to use what it has
+learned, change course when stuck and report blockers to main.
+
+Every five minutes of model streaming time, Miso checks progress just before
+the Subagent continues after its tools settle. Tool waits don’t count. Miso
+adds a **Progress Nudge** to the next model request when either pattern appears.
+
+- The Subagent has editing tools available and has spent 20 active minutes
+  without attempting `edit` or `write`.
+- Four or more of its last 20 tool calls successfully wrote a full file to
+  the same resolved path with `write`.
+
+Changes made through `shell` don’t count as edits or writes. Miso nudges once
+per pattern. Another rewrite nudge requires four fresh writes. Steering or a
+new Assignment resets the checks. Miso logs the nudge locally. The check makes
+no extra model call and never stops the Subagent.
 
 ### Custom agents
 
@@ -1611,8 +1635,8 @@ Frontmatter keys are exactly `name`, `color`, `description`, `provider`, `model`
     `mcp__<server>__<tool>` names; a list that names none leaves them all out. It can only narrow
     the root's permissions, and a child is never offered `subagent`, so naming it, or the earlier
     `spawn_agent` and `stop_agent`, changes nothing.
-- The body replaces the Mode Prompt but keeps loaded `AGENTS.md` and Plan Mode
-  restrictions. Later changes to the root's settings do not affect a running child.
+- The body adds role instructions to the shared Subagent guidance.
+  Later changes to the root's settings do not affect a running child.
 
 Agent names appear before files in the `@` picker. `@Reviewer` means the agent; use
 `@./Reviewer` for a file with that name.
