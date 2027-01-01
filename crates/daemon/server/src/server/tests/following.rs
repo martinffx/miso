@@ -414,6 +414,8 @@ async fn a_client_attached_while_a_continued_subagent_is_starting_follows_it() {
     holding.await.unwrap();
     let (mut client, _) = f.open(OpenStart::Resume { id }).await;
     client.attach_snapshot(id).await;
+    // It may have been announced before the attach, which then only lists it: the Client asks.
+    client.subagent_snapshot(id, child).await;
     release.send(()).unwrap();
 
     let mut lines = 0;
