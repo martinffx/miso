@@ -192,3 +192,4 @@ mod modal;
 mod models;
 mod picks;
 mod ranking;
+mod tab;

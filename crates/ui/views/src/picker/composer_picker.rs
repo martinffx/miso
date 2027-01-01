@@ -2,6 +2,7 @@
 //! it. Also what it shares with the File Reference picker (`file_picker.rs`): noticing that the
 //! Composer edited the draft.
 
+use super::complete::{Completion, Draft, Lone, Search, complete};
 use super::{Open, Picker};
 use crate::ranking::{Row, matched, rank};
 use crate::slash::catalog::command_catalog;
@@ -286,6 +287,35 @@ impl Picker {
         {
             self.open = None;
             self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+        }
+    }
+
+    /// Tab: a lone Skill is accepted as Enter would, the query is extended, or a row is shown.
+    pub(super) fn complete_command(&mut self) {
+        let Some(Open::Commands(picker)) = self.open.as_mut() else {
+            return;
+        };
+        let rows = picker.state.visible_items();
+        let lone = match rows.first() {
+            Some(row) if picker.builtins.contains(&row.value) => Lone::Preview,
+            _ => Lone::Accept,
+        };
+        let draft = match picker.preview {
+            Preview::Query => Draft::Query {
+                moved: picker.state.selected() != 0,
+            },
+            Preview::Selection => Draft::Row,
+        };
+        let names = rows.iter().map(|row| row.value.as_str());
+        match complete(picker.state.query(), names, draft, Search::Done(lone)) {
+            Completion::Nothing => {}
+            Completion::Accept => self.select(),
+            Completion::Extend(query) => {
+                picker.state = command_rows(&picker.catalog, &query, &picker.scores);
+                self.write(format!("/{query}"));
+            }
+            Completion::Preview => self.step(|_| {}),
+            Completion::PreviewNext => self.step(PickerState::select_next),
         }
     }
 

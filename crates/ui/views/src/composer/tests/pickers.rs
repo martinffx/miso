@@ -337,19 +337,44 @@ fn the_file_picker_gets_its_navigation_keys_through_the_ui_store() {
 fn the_file_picker_ignores_other_keys() {
     let mut composer = composer_with_file_picker();
 
-    for event in [
-        key(Key::Left),
-        key(Key::Home),
-        key(Key::BackTab),
-        key(Key::Tab),
-        ctrl_key(Key::Char('a')),
-    ] {
+    for event in [key(Key::Left), key(Key::Home), ctrl_key(Key::Char('a'))] {
         assert_eq!(composer.on(&event), None, "{event:?}");
     }
 
     assert_eq!(composer_text(&composer), "@");
     assert_eq!(composer.store.borrow().cursor(), 1);
     assert!(forwarded(&composer).is_empty());
+}
+
+#[test]
+fn tab_completes_and_shift_tab_goes_back_in_either_composer_picker() {
+    for mut composer in [composer_with_command_picker(), composer_with_file_picker()] {
+        let before = composer_text(&composer);
+        for (event, forward) in [
+            (key(Key::Tab), PickerKey::Complete),
+            (key(Key::BackTab), PickerKey::Previous),
+            (
+                key_with_modifiers(Key::BackTab, KeyModifiers::SHIFT),
+                PickerKey::Previous,
+            ),
+            (
+                key_with_modifiers(Key::Tab, KeyModifiers::SHIFT),
+                PickerKey::Previous,
+            ),
+        ] {
+            assert_eq!(composer.on(&event), None, "{event:?}");
+            assert_eq!(forwarded(&composer).last(), Some(&forward), "{event:?}");
+        }
+        for event in [
+            key_with_modifiers(Key::Tab, KeyModifiers::CONTROL),
+            key_with_modifiers(Key::Tab, KeyModifiers::ALT),
+            key_with_modifiers(Key::BackTab, KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(composer.on(&event), None, "{event:?}");
+        }
+        assert_eq!(forwarded(&composer).len(), 4);
+        assert_eq!(composer_text(&composer), before);
+    }
 }
 
 #[test]
@@ -428,8 +453,6 @@ fn the_command_picker_ignores_other_keys_paste_and_modified_enter() {
     for event in [
         key(Key::Left),
         key(Key::Home),
-        key(Key::BackTab),
-        key(Key::Tab),
         ctrl_key(Key::Char('a')),
         key_with_modifiers(Key::Enter, KeyModifiers::SHIFT),
         Event::Paste("model".to_string()),
