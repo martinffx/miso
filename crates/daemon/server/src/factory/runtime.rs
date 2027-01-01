@@ -15,19 +15,30 @@ impl ProviderPool {
     ) -> Result<(ModelId, SessionDriver<Arc<ActiveProvider>>), String> {
         let table = self.table();
         let model = match startup.runtime() {
-            Some(SessionRuntime::Acp { provider, .. }) => {
+            Some(SessionRuntime::Acp {
+                provider,
+                session_id,
+            }) => {
                 let model = startup
                     .model()
                     .cloned()
                     .unwrap_or_else(|| ModelId::from_legacy(provider.clone(), "default"));
-                let reason = if table.acp(provider).is_none() {
-                    format!("Restore the ACP profile {provider} to reopen this conversation")
-                } else {
-                    format!(
-                        "The recorded {provider} conversation needs recovery. Its last prompt will not be resent."
+                let context = startup.context();
+                let client = match table.acp(provider) {
+                    Some(profile) => AcpClient::reopen(
+                        profile,
+                        context.origin.workspace_root(),
+                        &context.env,
+                        model.model(),
+                        session_id,
                     )
+                    .await
+                    .map(|client| Box::new(client) as Box<dyn miso_core::acp::AcpClient>),
+                    None => Err(format!(
+                        "Restore the ACP profile {provider} to reopen this conversation"
+                    )),
                 };
-                return Ok((model, SessionDriver::Acp(Err(reason))));
+                return Ok((model, SessionDriver::Acp(client)));
             }
             Some(SessionRuntime::Native) => {
                 let model = match startup.model() {

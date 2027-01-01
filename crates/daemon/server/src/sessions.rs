@@ -408,8 +408,10 @@ impl SessionRegistry {
                 .map_err(|e| OpenError::Io(e.to_string()))?;
         }
         let default = selected.unwrap_or_else(|| defaults.effective_model());
-        let external = startup.runtime().is_none()
-            && host.providers().table().acp(&default.provider()).is_some();
+        let external = match startup.runtime() {
+            Some(runtime) => matches!(runtime, miso_core::types::SessionRuntime::Acp { .. }),
+            None => host.providers().table().acp(&default.provider()).is_some(),
+        };
         let (model, driver) = tokio::select! {
             result = host.providers().runtime(&startup, default) => result.map_err(OpenError::Io)?,
             () = opening.closed(), if external => return Err(OpenError::Io("ACP open abandoned".into())),
