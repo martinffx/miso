@@ -723,6 +723,36 @@ pub(super) async fn eventually(what: &str, pred: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
 }
 
+/// Moves `tokio`'s clock on by `by`, as a test's wait for a long timer. Needs the current-thread
+/// runtime.
+pub(super) async fn skip(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+    // What the timer started may wait for another thread.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+}
+
+/// Lets a root's TTL pass until its loop has dropped its history.
+pub(super) async fn unload(attached: &Attached) {
+    // By the wall clock: a `tokio` timeout would expire with the TTL.
+    let started = std::time::Instant::now();
+    loop {
+        skip(miso_core::session_cache::TTL + Duration::from_secs(1)).await;
+        // The drop takes real time. Skipping again at once would run the longer timers out too.
+        for _ in 0..200 {
+            if attached.feed().follow().is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the history stays loaded"
+        );
+    }
+}
+
 /// How long a test waits for a Daemon on the other end of a socket to answer.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 

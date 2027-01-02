@@ -1,5 +1,5 @@
-//! Sizes and replay times of synthetic logs as large as the ones that broke resume. Ignored by
-//! default; run with
+//! Sizes, replay times and (`memory`) the Daemon's memory for synthetic logs as large as the ones
+//! that broke resume. Ignored by default; run with
 //! `cargo test --locked -p miso-daemon large_sessions_bench -- --ignored --nocapture`.
 //! The dev profile is far slower than a release, so for times users see set
 //! `CARGO_PROFILE_TEST_OPT_LEVEL=3 CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false`.
@@ -17,6 +17,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
+
+mod memory;
 
 const MIB: u64 = 1 << 20;
 const RUNS: usize = 7;
