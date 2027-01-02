@@ -2,6 +2,7 @@
 use super::super::root_subagents::{drain_children, forward_and_wake, launch_context};
 use super::super::tool_call_assembly::ToolCallAssembly;
 use super::super::{ChildEnd, LoopConfig, LoopEnv, LoopRole, Work};
+use crate::subagents::ChildEvent;
 use miso_core::acp::{AcpClient, Delegation, DelegationCall};
 use miso_core::protocol::AgentError;
 use miso_core::tool::ToolStatus;
@@ -15,9 +16,25 @@ use uuid::Uuid;
 
 type Response = oneshot::Sender<Result<String, String>>;
 
+/// What `Main::receive` found.
+pub(in crate::agent_loop) enum Incoming {
+    Withdrawn(ItemId),
+    Tool(Option<SchedulerEvent>),
+    Child(Box<ChildEvent>),
+    /// None when the CLI's offer of delegation changed.
+    Call(Option<DelegationCall>),
+}
+
+impl Incoming {
+    /// Whether taking it in writes to the Session, which needs its history.
+    pub(in crate::agent_loop) fn writes(&self) -> bool {
+        matches!(self, Self::Child(event) if event.writes_to_delegator())
+    }
+}
+
 pub(in crate::agent_loop) struct Main {
     server: Option<Delegation>,
-    pub(super) role: LoopRole,
+    pub(in crate::agent_loop) role: LoopRole,
     pub(super) env: LoopEnv,
     registry: Arc<ToolRegistry>,
     mode: miso_core::prompt::PromptMode,
@@ -128,6 +145,16 @@ impl Main {
         Ok(())
     }
 
+    /// Whether nothing of Main's own is under way.
+    pub(super) fn is_idle(&self) -> bool {
+        self.work.is_idle()
+            && self.replies.is_empty()
+            && self
+                .role
+                .root_subagents()
+                .is_none_or(|children| !children.is_sending())
+    }
+
     /// Handle one event. Leave execution to the winning outer select arm
     /// because admitting a side effect can wait on a durable checkpoint.
     pub(super) async fn next(
@@ -135,23 +162,41 @@ impl Main {
         live: &mut LiveSession,
         prompting: bool,
     ) -> Option<SchedulerEvent> {
+        let incoming = self.receive().await;
+        self.apply(live, incoming, prompting)
+    }
+
+    /// The next event, not yet taken in. Safe to cancel.
+    pub(in crate::agent_loop) async fn receive(&mut self) -> Incoming {
         tokio::select! {
             biased;
-            id = withdrawn(&mut self.replies) => {
+            id = withdrawn(&mut self.replies) => Incoming::Withdrawn(id),
+            event = self.work.next_event(), if !self.work.is_idle() => Incoming::Tool(event),
+            event = self.role.next_child_event() => Incoming::Child(Box::new(event)),
+            request = next_call(&mut self.server) => Incoming::Call(request),
+        }
+    }
+
+    pub(in crate::agent_loop) fn apply(
+        &mut self,
+        live: &mut LiveSession,
+        incoming: Incoming,
+        prompting: bool,
+    ) -> Option<SchedulerEvent> {
+        match incoming {
+            Incoming::Withdrawn(id) => {
                 self.replies.remove(&id);
                 self.work.withdraw(id);
             }
-            event = self.work.next_event(), if !self.work.is_idle() => return event,
-            event = self.role.next_child_event() => {
-                forward_and_wake(&mut self.role, event, live, &self.env.rules);
+            Incoming::Tool(event) => return event,
+            Incoming::Child(event) => {
+                forward_and_wake(&mut self.role, *event, live, &self.env.rules);
             }
-            request = next_call(&mut self.server) => match request {
-                None => super::show_delegation(live, self.available()),
-                Some(call) if prompting => self.admit(live, call),
-                Some(call) => {
-                    let _ = call.reply.send(Err("No active Main prompt".into()));
-                }
-            },
+            Incoming::Call(None) => super::show_delegation(live, self.available()),
+            Incoming::Call(Some(call)) if prompting => self.admit(live, call),
+            Incoming::Call(Some(call)) => {
+                let _ = call.reply.send(Err("No active Main prompt".into()));
+            }
         }
         None
     }

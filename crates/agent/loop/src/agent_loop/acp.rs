@@ -14,10 +14,12 @@ use tokio::sync::mpsc;
 use super::config_saves::{self, SaveQueue};
 mod delegation;
 mod results;
-use delegation::Main;
+use super::{asleep, history};
+pub(super) use delegation::Main;
 use miso_core::config::Setting;
 use miso_core::protocol::ProviderStatus;
 use miso_core::providers::SharedProviders;
+use std::collections::VecDeque;
 
 pub(crate) async fn run<P: Send + Sync + 'static>(
     mut config: super::LoopConfig<P, Result<Box<dyn AcpClient>, String>>,
@@ -79,6 +81,9 @@ async fn drive<P>(
     {
         children.raise_wake();
     }
+    let mut rest = asleep::Rest::default();
+    // Commands that waited for the history, handled before any other.
+    let mut held = VecDeque::new();
     loop {
         let wake = client.is_ok()
             && main
@@ -86,17 +91,32 @@ async fn drive<P>(
                 .root_subagents()
                 .is_some_and(|children| children.signal() == super::ChildSignal::Wake)
             && live.wakes_for_external_result();
-        if close
-            .as_mut()
-            .is_some_and(|c| c.ready(live, !wake && !live.is_executing(), commands))
+        if held.is_empty()
+            && close
+                .as_mut()
+                .is_some_and(|c| c.ready(live, !wake && !live.is_executing(), commands))
         {
             return Ok(());
         }
+        rest.note(
+            !wake
+                && held.is_empty()
+                && commands.is_empty()
+                && main.is_idle()
+                && !live.is_executing()
+                && !live.excerpt().is_root_without_turns(),
+            asleep::mark(live),
+        );
         let command = tokio::select! {
             // A queued stop or close takes priority over an automatic prompt.
             biased;
-            command = commands.recv() => match command {
-                Some(command) => Some(command),
+            command = history::next_command(&mut held, commands) => match command {
+                Some(command) => {
+                    if asleep::is_access(&command, live.id()) {
+                        rest.touch();
+                    }
+                    Some(command)
+                }
                 None => return Ok(()),
             },
             event = main.next(live, false) => {
@@ -109,6 +129,15 @@ async fn drive<P>(
             }
             () = std::future::ready(()), if wake => None,
             () = RootClose::seats_changed(close) => continue,
+            () = rest.over() => {
+                if rest.unload(live).await {
+                    if asleep::sleep_acp(live, main, commands, &mut held, close, saves).await {
+                        return Ok(());
+                    }
+                    rest.touch();
+                }
+                continue;
+            }
         };
         let message = if let Some(command) = command {
             let routed = route_command(
@@ -233,7 +262,7 @@ async fn drive<P>(
             agent.as_ref(),
             text,
             &skills,
-            commands,
+            (commands, &mut held),
             close,
             Some(main),
         )
@@ -281,7 +310,7 @@ pub(super) enum End {
 
 // A CLI can ignore the offer or list the tool after the prompt has started.
 fn show_delegation(live: &mut LiveSession, available: bool) {
-    if let Some(mut caps) = live.session().live().runtime_capabilities().cloned()
+    if let Some(mut caps) = live.excerpt().live().runtime_capabilities().cloned()
         && caps.delegation != available
     {
         Arc::make_mut(&mut caps).delegation = available;
@@ -294,7 +323,10 @@ pub(super) async fn prompt(
     agent: &dyn AcpClient,
     text: String,
     skills: &SkillCatalog,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
+    (commands, held): (
+        &mut mpsc::UnboundedReceiver<Command>,
+        &mut VecDeque<Command>,
+    ),
     close: &mut Option<RootClose>,
     mut main: Option<&mut Main>,
 ) -> Result<End, String> {
@@ -318,7 +350,7 @@ pub(super) async fn prompt(
                 // could reach the CLI before the prompt it names.
                 biased;
                 result = &mut response => break result,
-                cmd = commands.recv() => {
+                cmd = history::next_command(held, commands) => {
                     let routed = match cmd {
                         Some(cmd) => route_command(main.as_deref_mut().and_then(|m| m.role.root_subagents_mut()), skills, cmd, live).await,
                         None => Some(Routed::Shutdown),

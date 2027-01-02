@@ -160,6 +160,17 @@ pub(crate) enum ChildEvent {
     },
 }
 
+impl ChildEvent {
+    /// Whether the Delegating Session records something of it, and so needs its history.
+    pub(crate) fn writes_to_delegator(&self) -> bool {
+        match self {
+            Self::Finished { .. } | Self::RememberRules { .. } => true,
+            // A message is held only while its request is open, which keeps the history.
+            Self::Started { .. } | Self::Released | Self::MessageSettled { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CoordinatorConfig {
     pub delegating_session_id: Uuid,

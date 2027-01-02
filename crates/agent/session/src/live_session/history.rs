@@ -10,6 +10,7 @@ use miso_core::types::{Excerpt, PageTurn, Session, TurnId, TurnStatus};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use uuid::Uuid;
 
 pub(super) enum History {
     Loaded(Session),
@@ -27,6 +28,8 @@ pub(super) struct Dropped {
     /// The log's last line and the turns' ids when they were dropped: what a replay must give.
     position: Seq,
     turns: Vec<TurnId>,
+    /// `Session::has_own_work_to_wake`, which reads turns that `state` does not hold.
+    wakes: bool,
 }
 
 impl History {
@@ -35,6 +38,14 @@ impl History {
         match self {
             Self::Loaded(session) => session,
             Self::Unloaded(dropped) | Self::Loading(dropped) => &dropped.state,
+        }
+    }
+
+    /// While the turns are dropped, whether they gave this Session work to wake it for.
+    pub(super) fn dropped_wakes(&self) -> Option<bool> {
+        match self {
+            Self::Loaded(_) => None,
+            Self::Unloaded(dropped) | Self::Loading(dropped) => Some(dropped.wakes),
         }
     }
 
@@ -95,6 +106,18 @@ impl LiveSession {
         }
     }
 
+    pub fn id(&self) -> Uuid {
+        self.history.state().id()
+    }
+
+    /// The id of the Session's last turn, whether or not its history is loaded.
+    pub fn last_turn_id(&self) -> Option<TurnId> {
+        match &self.history {
+            History::Loaded(session) => session.turns().back().map(|turn| turn.id()),
+            History::Unloaded(dropped) | History::Loading(dropped) => dropped.turns.last().copied(),
+        }
+    }
+
     /// The Session's state, whether or not its history is loaded: while it is not, the turns held
     /// are at most those of the prompts that wait on the user.
     pub fn excerpt(&self) -> Excerpt {
@@ -150,8 +173,11 @@ impl LiveSession {
             state: session.without_turns().with_page(live_end, None, 0),
             position,
             turns: session.turns().iter().map(|turn| turn.id()).collect(),
+            wakes: session.has_own_work_to_wake(),
         };
         self.history = History::Unloaded(dropped);
+        // The followers' start lets the turns go too.
+        self.sync_feed();
         Ok(true)
     }
 

@@ -66,7 +66,10 @@ impl History {
             && let Some(load) = self.loading.remove(&id)
         {
             for reply in load.waiting {
-                let _ = reply.send(Ok(Read::Followed(Followed::new(feed.follow()))));
+                // A loop that just started has its history.
+                if let Some(attachment) = feed.follow() {
+                    let _ = reply.send(Ok(Read::Followed(Followed::new(attachment))));
+                }
             }
         }
     }
@@ -137,8 +140,11 @@ pub(super) async fn serve_reads_during<T>(
             biased;
             done = &mut startup => return done,
             command = commands.recv(), if open => match command {
+                // A loop starting up has its history.
                 Some(Command::Read { session_id, reply }) if session_id == root => {
-                    let _ = reply.send(Ok(Read::Followed(Followed::new(feed.follow()))));
+                    if let Some(attachment) = feed.follow() {
+                        let _ = reply.send(Ok(Read::Followed(Followed::new(attachment))));
+                    }
                 }
                 Some(command) => held.push_back(command),
                 None => open = false,

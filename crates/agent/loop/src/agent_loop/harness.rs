@@ -145,6 +145,8 @@ pub(super) struct RootOptions {
     pub(super) max_children: Option<usize>,
     /// No provider can be built for a Subagent.
     pub(super) no_child_provider: bool,
+    /// The config owner the root follows (default: one of its own).
+    pub(super) config: Option<crate::config_owner::ConfigFollow>,
 }
 
 impl LoopHarness {
@@ -679,14 +681,16 @@ impl LoopHarness {
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
         // Like a Host, which follows the one config owner its roots share.
-        let config = runtime.session().live().config().map(|state| {
-            crate::config_owner::ConfigOwner::new(
-                (**state).clone(),
-                miso_core::config::ProviderTable::built_in(),
-                miso_core::config::ModelNames::default(),
-            )
-            .follow()
-        });
+        let config = options
+            .config
+            .or(runtime.session().live().config().map(|state| {
+                crate::config_owner::ConfigOwner::new(
+                    (**state).clone(),
+                    miso_core::config::ProviderTable::built_in(),
+                    miso_core::config::ModelNames::default(),
+                )
+                .follow()
+            }));
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             settings,
             limits: options.limits,
@@ -918,6 +922,11 @@ impl LoopHarness {
             .or_else(|_| self.store.read_child(self.root, id))
             .expect("session record")
             .session
+    }
+
+    /// Where the loop's Session Log is.
+    pub(super) fn log_path(&self) -> std::path::PathBuf {
+        self.store.session_path(self.root).with_extension("jsonl")
     }
 
     /// Drops the harness's command sender, so the loop sees the command channel close.

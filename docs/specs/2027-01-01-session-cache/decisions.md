@@ -158,3 +158,10 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **A load checks** that the log ends at the same line and replays to the same turn IDs and the same logged state. It never writes. Turn contents are compared only in debug builds, at unload.
 - **The Session Cache is not used here:** with the whole history as one unit there is nothing for it to choose.
 - **`session()` stays for the loop's existing callers** and panics while unloaded. T24 keeps those callers from running then.
+
+## T24: a loop sleeps in a stage of its own
+
+- **Answer:** After 60 seconds without access a loop drops its history and runs only `agent_loop/asleep.rs`, until a load has succeeded. What needs the turns is held in order. The ACP Main has the same stage.
+- **Access:** a request, a delivered message, a read of the loop's own turns, and any write. An attached Client, another root's config save, and a read of a Subagent are not. Attaching reads the root, so it loads.
+- **The Feed's Session stays, without its turns.** The plan deletes it, but the root and the Server read a Subagent's state from it. While unloaded it holds only an open Assistant Turn.
+- **Cancel:** one that stops nothing is answered during a load. One that must write waits for it.

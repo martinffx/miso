@@ -60,11 +60,20 @@ impl RootClose {
         idle: bool,
         commands: &mpsc::UnboundedReceiver<Command>,
     ) -> bool {
+        self.would_close(live, idle, commands) && (self.handshake)()
+    }
+
+    /// `ready` without the registry's confirmation, so the root is not marked Closing.
+    pub(super) fn would_close(
+        &self,
+        live: &LiveSession,
+        idle: bool,
+        commands: &mpsc::UnboundedReceiver<Command>,
+    ) -> bool {
         *self.seats.borrow() == 0
             && idle
             && commands.is_empty()
             && !live.feed_handle().children().any_executing()
-            && (self.handshake)()
     }
 
     /// Resolves when a Client takes or gives up a seat, so the loop checks again; never resolves

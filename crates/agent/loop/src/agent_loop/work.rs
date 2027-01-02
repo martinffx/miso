@@ -210,6 +210,12 @@ impl Work {
         self.scheduler.is_idle()
     }
 
+    /// Whether no message loads and no User Shell Call runs. A call that waits on the user may
+    /// still sit in the scheduler.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.materialization.is_empty() && !self.user_shells.is_running()
+    }
+
     /// Whether the start latch is open, whatever the Session holds.
     pub(super) fn start_latched(&self) -> bool {
         self.start_latch

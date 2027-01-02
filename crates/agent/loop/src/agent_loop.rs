@@ -4,6 +4,7 @@ use miso_core::projection::prompt_projection_with_limits;
 use miso_core::protocol::{Action, AgentError, Outcome};
 pub(crate) mod acp;
 mod active_choice;
+mod asleep;
 mod assistant_turns;
 mod child_progress;
 mod child_run;
@@ -275,14 +276,25 @@ struct LoopState<P> {
     held_commands: VecDeque<Command>,
 }
 
+/// `run_loop` for a caller that wants the Session it ended with.
+pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
+    config: LoopConfig<P>,
+) -> Result<Session, AgentError> {
+    run_loop(config)
+        .await?
+        .ok_or_else(|| AgentError::Other("the loop ended with its history dropped".into()))
+}
+
 /// The agent loop: a long-lived async task that owns one session.
 ///
 /// Spawned once when the session starts. It owns the session as a stack local and runs until
 /// the command channel closes, using `tokio::select!` to process commands and stream events
 /// concurrently, so cancellation can be handled mid-stream.
-pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
+///
+/// `None` for one that ended asleep (`asleep`), which did not read its history back.
+pub(crate) async fn run_loop<P: Provider + Send + Sync + 'static>(
     config: LoopConfig<P>,
-) -> Result<Session, AgentError> {
+) -> Result<Option<Session>, AgentError> {
     let LoopConfig {
         commands: mut command_rx,
         provider,
@@ -407,13 +419,18 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     }
 
     let result = drive_loop(&mut role, &mut live, &mut state, &mut command_rx).await;
+    // A loop that ended asleep has written nothing and has nothing under way.
+    let asleep = matches!(result, Ok(Exit::Asleep));
+    let result = result.map(drop);
     // Every exit (command channel closed, Shutdown, a root closing, an error) returns here. The
     // provider is told the Session ended only once nothing of its calls is left: a stream, a
     // startup, reviews.
     state.call.stop();
-    publish_pause(&mut live, None);
+    if !asleep {
+        publish_pause(&mut live, None);
+    }
     state.reviews.stop().await;
-    state.choice.end_session(live.session().id());
+    state.choice.end_session(live.id());
     // Settle the request the loop was serving when it stopped, so its id is answered rather than
     // left hanging (a Cancel during teardown included).
     live.finish_request();
@@ -439,13 +456,19 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
 
     // Both cleanup steps must run even if one fails, and neither may replace `result`:
     // the loop's own outcome is what the caller (and delegated-settlement below) needs.
-    let drain_result = drain_children(
-        role.root_subagents_mut(),
-        &mut live,
-        &rules,
-        ChildEnd::Close,
-    )
-    .await;
+    // Asleep, no result is taken in: the next open of the root reads them from the logs.
+    let drain_result = match asleep {
+        true => Ok(()),
+        false => {
+            drain_children(
+                role.root_subagents_mut(),
+                &mut live,
+                &rules,
+                ChildEnd::Close,
+            )
+            .await
+        }
+    };
     let shutdown_result = match &mut role {
         LoopRole::Root(subagents) => match subagents.take() {
             Some(children) => children.shutdown().await,
@@ -456,10 +479,12 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     let cleanup = drain_result.and(shutdown_result);
 
     let finished = match &role {
-        LoopRole::Child(child_run) => child_run.finish(&mut live, &mut state.work, &result).await,
-        LoopRole::Root(_) => result.and(cleanup),
+        LoopRole::Child(child_run) if !asleep => {
+            child_run.finish(&mut live, &mut state.work, &result).await
+        }
+        LoopRole::Child(_) | LoopRole::Root(_) => result.and(cleanup),
     };
-    let session = finished.map(|()| live.session().clone());
+    let session = finished.map(|()| (!asleep).then(|| live.session().clone()));
     let saved = live.close().await;
     // A root's registry hears how the Session closed before the task ends, so it can report a
     // failed final save when asked to stop.
@@ -477,7 +502,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     live: &mut LiveSession,
     state: &mut LoopState<P>,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
-) -> Result<(), AgentError> {
+) -> Result<Exit, AgentError> {
     prepare_activated_session(
         role,
         &state.env,
@@ -508,6 +533,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     // The writer's background failure, once. A batch is acknowledged on enqueue, so a failure
     // after that has no commit to observe it: the watcher wakes the loop to report it.
     let mut write_failures = live.failure_watcher();
+    let mut rest = asleep::Rest::default();
     loop {
         if state.reload_epoch != watched_epoch {
             watched_epoch = state.reload_epoch;
@@ -604,6 +630,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
 
         let stage = state.call.stage();
+        rest.note(
+            asleep::is_idle(role, live, state, command_rx),
+            asleep::mark(live),
+        );
         let seats = RootClose::seats_changed(&mut state.close);
         let next = tokio::select! {
             biased;
@@ -616,7 +646,12 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Next::Continue
             }
-            cmd = history::next_command(&mut state.held_commands, command_rx) => match cmd {
+            cmd = history::next_command(&mut state.held_commands, command_rx) => match cmd
+                .inspect(|command| {
+                    if asleep::is_access(command, live.id()) {
+                        rest.touch();
+                    }
+                }) {
                 Some(Command::PlanReviews(seat)) => {
                     state.choice.attach_terminal(seat);
                     Next::Continue
@@ -718,6 +753,21 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             // The top of the loop takes it in once no turn is running.
             () = state.mcp.connect_ended() => Next::Continue,
             () = seats => Next::Continue,
+            // Last, so that everything ready goes first.
+            () = rest.over() => {
+                asleep::sleep(
+                    &mut rest,
+                    role,
+                    live,
+                    state,
+                    command_rx,
+                    &mut write_failures,
+                    &mut rule_watch,
+                    &mut toggle_watch,
+                    &mut reviewed,
+                )
+                .await?
+            }
         };
         let mut next = next;
         loop {
@@ -726,9 +776,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Next::Shutdown => {
                     state.call.stop();
                     state.work.stop(live, StopPoint::Shutdown).await?;
-                    return Ok(());
+                    return Ok(Exit::Done);
                 }
-                Next::Leave => return Ok(()),
+                Next::Leave => return Ok(Exit::Done),
+                Next::Asleep => return Ok(Exit::Asleep),
             }
             // A `/reload` that arrived while a provider switch resolved was held rather than
             // dropped; run each one through the normal reload path, in arrival order.
@@ -740,7 +791,14 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
     }
 
-    Ok(())
+    Ok(Exit::Done)
+}
+
+/// How `drive_loop` ended.
+enum Exit {
+    Done,
+    /// With the history dropped: nothing may read the turns from here on.
+    Asleep,
 }
 
 /// Asks the provider for the next stream: selects the turns and child results the call will
@@ -855,6 +913,8 @@ enum Next {
     Shutdown,
     /// A Subagent's loop ends with its turn and Assignment left as they are.
     Leave,
+    /// The loop ends while its history is dropped.
+    Asleep,
 }
 
 /// Reports a refusal as the Session's error, worded as its Rejection, and records it as the open

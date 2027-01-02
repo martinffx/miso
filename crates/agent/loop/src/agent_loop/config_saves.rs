@@ -167,12 +167,15 @@ impl SaveQueue {
 /// waits for the turn to end. A no-op when this Session already shows it, so a config that arrives
 /// by a save and by a `/reload` is followed once.
 pub(super) async fn publish(live: &mut LiveSession, mcp: &mut McpServers, state: Arc<ConfigState>) {
-    let shown = live.session().live().config();
+    // Also of a loop asleep: only the Session's state is read.
+    let excerpt = live.excerpt();
+    let shown = excerpt.live().config();
     if shown.is_some_and(|shown| Arc::ptr_eq(shown, &state)) {
         return;
     }
     let servers = mcp.follow(&state).await;
-    let shown = live.session().live().project_servers();
+    let excerpt = live.excerpt();
+    let shown = excerpt.live().project_servers();
     let summary = (shown.map(|shown| &**shown) != mcp.summary())
         .then(|| mcp.summary().cloned().map(Arc::new));
     live.change(|draft| {

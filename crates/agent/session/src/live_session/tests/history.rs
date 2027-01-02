@@ -59,7 +59,9 @@ async fn unload_then_load_gives_the_same_session_with_live_state_and_replies() {
     // A live-only change needs no turns, and is not lost by the load.
     live.change(change_live);
     assert_eq!(live.excerpt().live().mode(), "plan");
-    assert_eq!(follower.session().turns(), before.turns());
+    // The followers' start holds no turns either.
+    assert!(follower.session().turns().is_empty() && follower.follow().is_none());
+    assert_eq!(follower.session().live().mode(), "plan");
     let mut expected = SessionDraft::new(before.clone());
     change_live(&mut expected);
 

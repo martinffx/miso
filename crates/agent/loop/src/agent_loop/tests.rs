@@ -111,6 +111,7 @@ mod close_report;
 mod delegated_messages;
 mod durable_start;
 mod durable_stop;
+mod idle_history;
 mod idle_reads;
 mod integration;
 mod later_assignment;

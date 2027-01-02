@@ -392,41 +392,54 @@ impl Session {
     /// continue. A parked Session waits for the user, and a held one for a message; a held
     /// root's Subagents go on unless it was stopped.
     pub fn has_work_to_wake<'a>(&self, children: impl IntoIterator<Item = &'a Session>) -> bool {
-        if self.continuation == Continuation::Stopped {
-            return false;
-        }
-        let held = self.continuation.holds();
-        let open = self.has_active_assistant_turn();
-        let own = !held
-            && if open {
+        self.continuation != Continuation::Stopped
+            && (self.has_own_work_to_wake() || self.has_subagent_work_to_wake(children))
+    }
+
+    /// `has_work_to_wake` for this Session's own turns, which a Session that was not stopped is
+    /// asked.
+    pub fn has_own_work_to_wake(&self) -> bool {
+        let own = !self.continuation.holds()
+            && if self.has_active_assistant_turn() {
                 !self.is_parked()
             } else {
                 self.has_work_to_send()
             };
+        own || self.wakes_for_external_result()
+    }
+
+    /// `has_work_to_wake` for the Subagents in `children` of a root that was not stopped. Beside
+    /// the root's state it reads only an open turn and the results its turns hold, so with
+    /// neither it answers for children whose result the root has not imported.
+    pub fn has_subagent_work_to_wake<'a>(
+        &self,
+        children: impl IntoIterator<Item = &'a Session>,
+    ) -> bool {
         // An open turn takes a result itself, a held root keeps it for the next message, and
         // without a logged Mode there is none to answer in.
-        let answers = !held && !open && self.logged_mode().is_some();
-        own || self.wakes_for_external_result()
-            || children.into_iter().any(|child| {
-                let Some(run) = child.delegation() else {
-                    return false;
-                };
-                if let Some(outcome) = run.outcome() {
-                    return answers
+        let answers = !self.continuation.holds()
+            && !self.has_active_assistant_turn()
+            && self.logged_mode().is_some();
+        children.into_iter().any(|child| {
+            let Some(run) = child.delegation() else {
+                return false;
+            };
+            if let Some(outcome) = run.outcome() {
+                return answers
+                    && outcome.delivers_without_prompt()
+                    && self.import_child_result(child).value;
+            }
+            match child.recovered_outcome(self) {
+                None => !child.is_parked(),
+                Some(outcome) => {
+                    answers
                         && outcome.delivers_without_prompt()
-                        && self.import_child_result(child).value;
+                        && self
+                            .imported_outcome(child.id, run.assignment_number())
+                            .is_none()
                 }
-                match child.recovered_outcome(self) {
-                    None => !child.is_parked(),
-                    Some(outcome) => {
-                        answers
-                            && outcome.delivers_without_prompt()
-                            && self
-                                .imported_outcome(child.id, run.assignment_number())
-                                .is_none()
-                    }
-                }
-            })
+            }
+        })
     }
 
     /// Whether opening this root would set work going: a cut-off or parked turn, its own or a

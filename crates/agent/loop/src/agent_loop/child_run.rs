@@ -115,7 +115,9 @@ async fn run_external(
         live.last_saved()
             .await
             .map_err(|error| AgentError::Other(error.to_string()))?;
-        let end = super::acp::prompt(live, client, text, &skills, commands, &mut None, None)
+        let held = &mut Default::default();
+        let queue = (&mut *commands, held);
+        let end = super::acp::prompt(live, client, text, &skills, queue, &mut None, None)
             .await
             .map_err(AgentError::Other)?;
         if !matches!(end, super::acp::End::Finished) {
