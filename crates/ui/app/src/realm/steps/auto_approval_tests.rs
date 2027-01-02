@@ -1,5 +1,6 @@
 use super::*;
 use miso_core::protocol::Reply;
+use miso_core::types::Session;
 use miso_core::types::event::Rejection;
 use miso_ui_store::test_support::{ActionReceiver, LiveFixture};
 use miso_ui_store::turn::{SessionTurnMemo, TurnAction, TurnSummary, shown_turn};

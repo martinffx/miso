@@ -290,7 +290,7 @@ sequenceDiagram
 
 Developer: "If the user resumes work tomorrow, do we reopen the same app state?"
 
-Domain expert: "No. The app state is gone with the run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` follows it through a `Replica`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
+Domain expert: "No. The app state is gone with the run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` follows it through a `Window`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
 
 Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 

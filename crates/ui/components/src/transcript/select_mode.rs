@@ -57,6 +57,9 @@ impl SelectMode {
         let bottom = layout.top(position, height) + usize::from(height);
         let cursor = (0..bottom).rev().find_map(|row| {
             let (index, text_row) = layout.locate(row);
+            if layout.is_gap(index) {
+                return None;
+            }
             let text = text_of(layout, index);
             let source = text.source(text_row?);
             (!source.is_empty()).then(|| End::at(layout, index, source.start))
@@ -238,6 +241,7 @@ fn before(layout: &TranscriptLayout, (mut index, mut offset): Stop) -> Option<St
         }
         let (above, text) = (0..index)
             .rev()
+            .take_while(|at| !layout.is_gap(*at))
             .find_map(|index| Some((index, drawn_text(layout, index)?)))?;
         index = above;
         // One past the last offset of the entry.
@@ -248,7 +252,8 @@ fn before(layout: &TranscriptLayout, (mut index, mut offset): Stop) -> Option<St
 /// The character after this one.
 fn after(layout: &TranscriptLayout, (index, offset): Stop) -> Option<Stop> {
     let mut from = text_of(layout, index).next_grapheme(offset);
-    (index..layout.entries().len()).find_map(|at| {
+    let mut reached = (index..layout.entries().len()).take_while(|at| !layout.is_gap(*at));
+    reached.find_map(|at| {
         let text = drawn_text(layout, at)?;
         let mut offset = std::mem::take(&mut from);
         while offset < text.offset_of(usize::MAX, 0) {
@@ -274,12 +279,14 @@ fn next_row(
         } else if !down && row > 0 {
             row -= 1;
         } else if down {
-            index =
-                (index + 1..layout.entries().len()).find(|at| drawn_text(layout, *at).is_some())?;
+            index = (index + 1..layout.entries().len())
+                .take_while(|at| !layout.is_gap(*at))
+                .find(|at| drawn_text(layout, *at).is_some())?;
             row = 0;
         } else {
             index = (0..index)
                 .rev()
+                .take_while(|at| !layout.is_gap(*at))
                 .find(|at| drawn_text(layout, *at).is_some())?;
             row = text_of(layout, index).rows().len() - 1;
         }

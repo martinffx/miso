@@ -32,8 +32,8 @@ fn a_root_over_the_line_limit_opens() {
 
     reattach(&mut rig, snapshot(root.clone()));
 
-    let ids = |session: &Session| session.turns().iter().map(|t| t.id()).collect::<Vec<_>>();
-    assert_eq!(ids(&rig.session()), ids(&root));
+    let ids = |session: &Excerpt| session.turns().iter().map(|t| t.id()).collect::<Vec<_>>();
+    assert_eq!(ids(&rig.session()), ids(&(&root).into()));
     let pages = rig
         .calls()
         .iter()

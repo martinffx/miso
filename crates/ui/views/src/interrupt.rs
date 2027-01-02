@@ -9,7 +9,7 @@ use miso_ui_store::agent::{
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::screen;
 use miso_ui_store::turn::{
-    SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
+    SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
 };
 use miso_ui_store::ui::{UiAction, exit_armed};
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -175,7 +175,7 @@ pub(crate) fn interrupt_action(
     let has_active_work = !halted
         && (submission_awaits
             || agent.root().is_some_and(|session| {
-                SessionTurn::of(session).summary.is_active()
+                session.session_turn().summary.is_active()
                     || session.live().provider_pause().is_some()
             })
             || shown.is_active());

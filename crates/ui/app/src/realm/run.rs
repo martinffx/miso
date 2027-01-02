@@ -21,7 +21,7 @@ use crate::realm::herdr_status::{self, ProgramStatus};
 use crate::realm::terminal::{MisoTerminal, RealmTerminal};
 use miso_client::{SandboxBackend, SandboxStatus};
 use miso_core::config::ThemeName;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 #[cfg(test)]
 use miso_ui_components::ActivityProps;
 use miso_ui_components::banner::{self, BannerWarning, SandboxNotice};
@@ -159,7 +159,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The root Session the Agent Store pinned this frame.
-    fn root(&self) -> Option<Session> {
+    fn root(&self) -> Option<Excerpt> {
         self.agent.borrow().root().cloned()
     }
 
@@ -183,7 +183,8 @@ impl<T: MisoTerminal> Runtime<T> {
         let ended = self.now();
         clipboard::deliver(&self.clipboard, self.terminal.as_mut(), &self.ui, ended);
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
-        self.agent.borrow_mut().drain_inbound();
+        let now = self.now();
+        self.agent.borrow_mut().drain_at(now);
         let reloaded = self.agent.borrow_mut().take_reloaded();
         if let Some(reloaded) = reloaded {
             self.apply_reload(reloaded);
@@ -509,21 +510,22 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// What quitting prints ahead of the exit summary: with `flush_on_exit` on, main's whole
-    /// transcript as the Transcript lays it out. Empty otherwise, and for a root with no turns,
-    /// which leaves nothing behind.
-    pub(crate) fn exit_transcript(&mut self) -> Vec<ratatui::text::Line<'static>> {
+    /// transcript as the Transcript lays it out, given to `print` a part at a time. Nothing
+    /// otherwise, nor for a root with no turns, which leaves nothing behind.
+    pub(crate) fn exit_transcript(
+        &mut self,
+        print: &mut dyn FnMut(&[ratatui::text::Line<'static>]) -> io::Result<()>,
+    ) -> io::Result<()> {
         self.read_terminal_size();
         self.agent.borrow_mut().pin_root();
         let flushes = self.root().is_some_and(|root| {
             let config = root.live().config();
             !root.is_root_without_turns() && config.is_some_and(|config| config.saved.flush_on_exit)
         });
-        if !flushes {
-            return Vec::new();
+        match self.component_mut::<Transcript>(Id::Transcript) {
+            Some(transcript) if flushes => transcript.print_exit(print),
+            _ => Ok(()),
         }
-        self.component_mut::<Transcript>(Id::Transcript)
-            .map(Transcript::exit_rows)
-            .unwrap_or_default()
     }
 
     /// Whether a signal asked the process to end.

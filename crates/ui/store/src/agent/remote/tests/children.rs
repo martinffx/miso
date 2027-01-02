@@ -62,7 +62,6 @@ impl World {
         crate::test_support::drain_load(&mut store);
         store.pin_root();
         store.observe_children();
-        store.record_delivered_results();
     }
 
     fn receive(&self, session_id: Uuid, update: Update) {
@@ -107,18 +106,18 @@ impl World {
         });
     }
 
-    fn root_copy(&self) -> Session {
+    fn root_copy(&self) -> Excerpt {
         self.store.borrow().root().expect("pinned").clone()
     }
 
     /// The children the store holds a copy of, in order: what a Snapshot replaces.
     fn held(&self) -> Vec<Uuid> {
         let store = self.store.borrow();
-        store.copies().iter().map(Session::id).collect()
+        store.copies().iter().map(Excerpt::id).collect()
     }
 
     /// The copy the store holds of child `id`.
-    fn copy(&self, id: Uuid) -> Session {
+    fn copy(&self, id: Uuid) -> Excerpt {
         self.store.borrow().copies().get(id).expect("held").clone()
     }
 
@@ -174,7 +173,7 @@ fn completed() -> RunOutcome {
 }
 
 /// The text the Session's last assistant turn has streamed.
-fn streamed_text(session: &Session) -> String {
+fn streamed_text(session: &Excerpt) -> String {
     session
         .turns()
         .back()
@@ -441,7 +440,7 @@ fn a_subagent_the_attach_listed_without_its_session_is_asked_for_and_its_reply_f
     assert_eq!(
         folded
             .session()
-            .and_then(Session::delegation)
+            .and_then(Excerpt::delegation)
             .map(|d| d.label.clone()),
         Some("general label".into())
     );
@@ -545,12 +544,7 @@ fn child_lines_that_do_not_fold_attach_the_root_again() {
     world.receive(
         child.id(),
         Update::Committed {
-            lines: vec![line(
-                2,
-                SessionEvent::TurnRemoved {
-                    turn_id: Uuid::new_v4(),
-                },
-            )],
+            lines: unfoldable(2),
         },
     );
 
@@ -764,13 +758,25 @@ impl Reloading {
         let root = Session::default();
         let old = child_with_outcome(&root, "general", None);
         let world = World::over(root.clone(), vec![(1, old.clone())]);
-        // Each turn is near the size of a reply, so each comes in a reply of its own.
+        // Each turn is near the size of a reply, so each comes in a reply of its own. They are of
+        // one run, so all of it is the live end.
         let turns: Vec<_> = (0..3)
-            .map(|n| {
-                let summary = format!("{n}{}", "x".repeat(700 * 1024));
-                miso_core::types::Turn::Summary(miso_core::types::SummaryTurn::for_test(
+            .map(|_| {
+                use miso_core::types::{AssistantTurn, Item, ToolItem, ToolItemStatus, TurnStatus};
+                let input = format!("{{\"c\":\"{}\"}}", "x".repeat(700 * 1024));
+                let item = ToolItem::fixture(
+                    "shell",
+                    &input,
+                    ToolItemStatus::Completed,
+                    Some(miso_core::tool::ToolResult::from_execution(
+                        Ok("done".into()),
+                        true,
+                    )),
+                );
+                miso_core::types::Turn::Assistant(AssistantTurn::for_test(
+                    TurnStatus::Finalized,
                     Utc::now(),
-                    &summary,
+                    vec![Item::Tool(item)],
                 ))
             })
             .collect();
@@ -829,7 +835,7 @@ impl Reloading {
             .count()
     }
 
-    fn turn_ids(session: &Session) -> Vec<TurnId> {
+    fn turn_ids(session: &Excerpt) -> Vec<TurnId> {
         session.turns().iter().map(|turn| turn.id()).collect()
     }
 }
@@ -850,7 +856,7 @@ fn an_update_streamed_while_a_subagent_reloads_does_not_attach_again() {
         },
     );
     assert!(
-        reloading.world.copy(id).same(&reloading.old),
+        reloading.world.copy(id).turns() == reloading.old.turns(),
         "the old copy stays until the load completes"
     );
     let mut replies = 1;
@@ -863,7 +869,7 @@ fn an_update_streamed_while_a_subagent_reloads_does_not_attach_again() {
     let copy = reloading.world.copy(id);
     assert_eq!(
         Reloading::turn_ids(&copy),
-        Reloading::turn_ids(&reloading.new)
+        Reloading::turn_ids(&(&reloading.new).into())
     );
     assert_eq!(streamed_text(&copy), "still going");
 }
@@ -881,6 +887,6 @@ fn an_end_that_arrives_while_a_subagent_reloads_settles_it() {
     assert_eq!(held_outcome(&reloading.world, id), Some(completed()));
     assert_eq!(
         Reloading::turn_ids(&reloading.world.copy(id)),
-        Reloading::turn_ids(&reloading.new)
+        Reloading::turn_ids(&(&reloading.new).into())
     );
 }

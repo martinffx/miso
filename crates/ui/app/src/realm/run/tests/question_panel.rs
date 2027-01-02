@@ -29,7 +29,7 @@ fn settle_question<T: MisoTerminal>(
     id: miso_core::protocol::QuestionId,
     result: miso_core::tool::ToolResult,
 ) {
-    let mut session = model.agent.borrow().select(Session::clone).unwrap();
+    let mut session = model.published_session();
     apply_decider(&mut session, |s| {
         s.settle_provider_tool(id.tool_item_id, result)
     })
@@ -76,11 +76,7 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
     assert!(rendered_todos(&mut model)[0].contains("Full"));
 
     send_key(&mut model, tuirealm::event::Key::Char('x'));
-    let base = model
-        .agent
-        .borrow()
-        .select(Session::clone)
-        .unwrap_or_default();
+    let base = model.published_session();
     let id = present_question(&mut model);
     // The question is not drawn over the full todo view; it has the keyboard, the draft waits.
     assert_eq!(model.app.focus(), Some(&Id::Question));
@@ -249,7 +245,7 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
         model.terminal.as_mut().unwrap().width = width;
         model.terminal.as_mut().unwrap().screen_height = Some(height);
         // Snapshots keep arriving while the question waits; each still holds it.
-        let current = model.agent.borrow().select(Session::clone).unwrap();
+        let current = model.published_session();
         model.publish(current);
         model.handle_event(vec![(UiMsg::Tick)]);
         model.draw();

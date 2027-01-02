@@ -27,7 +27,7 @@ fn an_answer_is_formatted_under_the_answer_gutter() {
 fn the_block_renderer_draws_the_answer_as_typed() {
     let session = session_of(vec![answer("**bold**\n\n- one")]);
     let rendered = render_session_cached(
-        &session,
+        &(&session).into(),
         RenderContext {
             theme: &default_theme(),
             width: 60,
@@ -35,7 +35,7 @@ fn the_block_renderer_draws_the_answer_as_typed() {
             verbosity: Verbosity::Quiet,
             last_queued: None,
         },
-        &tool_progress_output(&session, None),
+        &tool_progress_output(&(&session).into(), None),
         true,
         &mut TurnRenderCache::default(),
     );
@@ -133,7 +133,7 @@ fn a_thought_draws_without_inline_markers_in_its_own_colour() {
 fn the_block_renderer_draws_the_thought_as_typed() {
     let session = thought(ReasoningItemStatus::Completed);
     let rendered = render_session_cached(
-        &session,
+        &(&session).into(),
         RenderContext {
             theme: &default_theme(),
             width: 60,
@@ -141,7 +141,7 @@ fn the_block_renderer_draws_the_thought_as_typed() {
             verbosity: Verbosity::Quiet,
             last_queued: None,
         },
-        &tool_progress_output(&session, None),
+        &tool_progress_output(&(&session).into(), None),
         true,
         &mut TurnRenderCache::default(),
     );

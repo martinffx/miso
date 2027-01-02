@@ -3,7 +3,7 @@
 use super::projection::LiveOutput;
 use miso_core::shell::ShellOutputChunk;
 use miso_core::turn::live_end_start;
-use miso_core::types::{Item, ItemId, Session, ToolItem, ToolItemStatus, ToolKind, Turn};
+use miso_core::types::{Excerpt, Item, ItemId, ToolItem, ToolItemStatus, ToolKind, Turn};
 use std::collections::HashMap;
 
 /// The Tool Progress of every running tool of `session`, as what it has shown so far. A tool that
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 /// lines written and how long it has run at `clock_secs` (Unix seconds; no timer without it);
 /// every other tool shows its progress text.
 pub fn tool_progress_output(
-    session: &Session,
+    session: &Excerpt,
     clock_secs: Option<i64>,
 ) -> HashMap<ItemId, LiveOutput> {
     let progress = session.live().tool_progress();
@@ -89,6 +89,7 @@ mod tests {
     use crate::transcript::position::Position;
     use crate::{AgentRow, AgentRowsProps, AgentRowsView};
     use miso_core::tool::context::ToolProgress;
+    use miso_core::types::Session;
     use miso_core::types::{
         AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, ToolItem,
         TurnStatus,
@@ -161,7 +162,7 @@ mod tests {
     fn planned(session: &Session, verbosity: Verbosity, clock_secs: Option<i64>) -> Vec<String> {
         let theme = UiTheme::default();
         rendered_text(&render_session_cached(
-            session,
+            &session.into(),
             RenderContext {
                 theme: &theme,
                 width: 60,
@@ -169,7 +170,7 @@ mod tests {
                 verbosity,
                 last_queued: None,
             },
-            &tool_progress_output(session, clock_secs),
+            &tool_progress_output(&session.into(), clock_secs),
             true,
             &mut TurnRenderCache::default(),
         ))
@@ -188,7 +189,7 @@ mod tests {
                 definition: child.delegation().unwrap().definition.clone(),
                 label: child.delegation().unwrap().label.clone(),
                 color: child.delegation().unwrap().color,
-                session: Some(child.clone()),
+                session: Some(child.clone().into()),
                 outcome: None,
                 progress: None,
                 wait: None,
@@ -205,7 +206,7 @@ mod tests {
 
     fn transcript_text(child: &Session) -> Vec<String> {
         let props = TranscriptProps {
-            session: child.clone(),
+            session: child.clone().into(),
             theme: UiTheme::default(),
             width: 60,
             thinking_tick: 0,
@@ -214,6 +215,7 @@ mod tests {
             thinking_clock_secs: None,
             opened: Default::default(),
             send_key: None,
+            edges: Default::default(),
         };
         TranscriptCache::default()
             .lay_out(props)
@@ -380,7 +382,7 @@ mod tests {
                 data: None,
             }),
         );
-        let output = tool_progress_output(&session, None);
+        let output = tool_progress_output(&(&session).into(), None);
         assert_eq!(
             output.into_values().collect::<Vec<_>>(),
             [LiveOutput::from(vec![ShellOutputChunk::Stdout(
@@ -397,8 +399,8 @@ mod tests {
             ToolItemStatus::Pending,
             Some(chunked("x")),
         );
-        assert!(tool_progress_output(&settled, None).is_empty());
+        assert!(tool_progress_output(&(&settled).into(), None).is_empty());
         let silent = with_tool(Session::new(), "shell", ToolItemStatus::Running, None);
-        assert!(tool_progress_output(&silent, None).is_empty());
+        assert!(tool_progress_output(&(&silent).into(), None).is_empty());
     }
 }

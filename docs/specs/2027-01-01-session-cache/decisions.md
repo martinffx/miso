@@ -125,3 +125,23 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Reviews:** one full review, which found one blocking bug: Find stayed on "no matches" when the word streamed in after an empty answer. It is fixed with a test that failed before. The coordinator read that fix instead of sending it to a second reviewer.
 - **Filed, not fixed:** `miso-b86w.30`.
+
+## T18: a Window combines replies and updates by T15's rule
+
+- **Answer:** The plan says updates that arrive during a request apply to its turns when newer than the reply. That predates T15. A Window uses T15's rule and shares its code: a reply already includes every update sent before it.
+- **Around a far turn:** a reply that touches nothing held replaces the other older ranges, because their order is unknown.
+
+## Main is merged into the stack, not rebased
+
+- **Answer:** `main` gained the ACP provider while PRs 1 to 5 were open. It is merged into PR 1 and then up the stack, with no force-push. The PRs are to be merged with a merge commit, as #237 was; `AGENTS.md` otherwise asks for rebase.
+- **Source:** The user, during T21, after first choosing a rebase.
+
+## T21: the Window's ADR is 0028
+
+- **Answer:** The plan says 0027, which `main` has since used for the ACP Session runtime.
+- **Copying:** Turns still held are copied as drawn. Turns read again for the copy are the Session's current ones.
+
+## PRs 1 to 5 are landed during the run
+
+- **Answer:** #230, #233, #236, #238 and #239 were marked ready and merged into `main` with merge commits, in order, each with green CI. PR 6 therefore has `main` as its base. PRs 6 and 7 stay drafts.
+- **Source:** The user, before T22.

@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 mod footer;
 mod keyboard;
 
-const COPIED: &str = "Copied to clipboard";
+pub(super) const COPIED: &str = "Copied to clipboard";
 
 #[derive(Default)]
 struct Board {
@@ -29,10 +29,10 @@ struct Board {
 
 /// The test's clipboard, which the Runtime drains and the Transcript copies to.
 #[derive(Clone, Default)]
-struct Fake(Rc<RefCell<Board>>);
+pub(super) struct Fake(Rc<RefCell<Board>>);
 
 impl Fake {
-    fn copied(&self) -> Vec<String> {
+    pub(super) fn copied(&self) -> Vec<String> {
         let board = self.0.borrow();
         board
             .copied
@@ -77,7 +77,7 @@ impl Clipboard for Fake {
 }
 
 /// `harness` with a clipboard, its frame drawn.
-fn with_clipboard(mut harness: UiHarness) -> (UiHarness, Fake) {
+pub(super) fn with_clipboard(mut harness: UiHarness) -> (UiHarness, Fake) {
     let fake = Fake::default();
     *harness.model.clipboard.borrow_mut() = Some(Box::new(fake.clone()));
     harness.frame();

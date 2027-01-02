@@ -2,7 +2,7 @@
 //!
 //! `miso`, `miso --continue` and `miso --resume <id>` connect to the Daemon (starting it when it is
 //! not running), `open` a root Session from the Client's directory and environment, `attach` for
-//! its Snapshot, and run the UI over an Agent Store that follows the
+//! its Snapshot and last turns, and run the UI over an Agent Store that follows the
 //! Daemon (`MisoUi`). The Daemon keeps the turn running when this process ends.
 //!
 //! The banner and panels are built from what `open` answered: the Daemon's catalogs for the
@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::cli::LaunchOptions;
+use miso_client::{Attached, Client, ConnectError, DetachedDaemon, Inbound, Seated};
 use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart};
-use miso_client::{Client, ConnectError, DetachedDaemon, Inbound, Seated};
 use miso_client::{Standing, Target};
 use miso_core::config::ThemeName;
 use miso_core::config::{Config, ModelNames, home_of};
@@ -130,8 +130,8 @@ fn open_asking(
     target: &Target,
     open: &OpenParams,
     agree: impl Fn() -> bool,
-) -> Result<Seated, ConnectError> {
-    let attempt = || Client::open_with_plan_reviews(target, open, true);
+) -> Result<Seated<Attached>, ConnectError> {
+    let attempt = || Client::open_window(target, open);
     match attempt() {
         Err(ConnectError::DaemonTooOld) if agree() => {
             Client::stop_if_too_old(target)?;
@@ -227,6 +227,8 @@ impl ClientApp {
                 ""
             };
             snapshot
+                .turns
+                .state
                 .live
                 .push(LiveChange::Error(Some(AgentError::Other(format!(
                     "the daemon is from another miso ({version}); /restart to update{off}"
@@ -245,7 +247,9 @@ impl ClientApp {
         } = *opened.catalogs;
         // The Daemon already resolved the stored model against its own Provider Table.
         let config = Config {
-            model: stored_model(&snapshot.session).cloned().unwrap_or(model),
+            model: stored_model(&snapshot.turns.state.session)
+                .cloned()
+                .unwrap_or(model),
             verbosity: verbosity.unwrap_or(config.verbosity),
             ..config.clone()
         };
@@ -271,7 +275,7 @@ impl ClientApp {
             target,
             ended: ended.clone(),
         };
-        let mut store = AgentStore::remote(Box::new(link), open, *snapshot);
+        let mut store = AgentStore::remote(Box::new(link), open, snapshot);
         if yolo {
             // A refusal shows as an error line in the store, as the Daemon's reply arrives.
             store.set_yolo(true);
@@ -322,23 +326,26 @@ impl ClientApp {
         // Declared before anything that can fail, so an early way out still reports.
         let crash_reports = CrashReports::install();
         let signals = shutdown_on_signals(quit.clone(), hard_exit)?;
-        let result = ui.run(store, quit).await;
-        let (transcript, summary, result) = match result {
+        let styled = io::stdout().is_terminal();
+        let print = Box::new(move |rows: &[Line<'static>]| {
+            exit_flush::write_rows(&mut io::stdout(), styled, rows)
+        });
+        let result = ui.run(store, quit, print).await;
+        let (printed, summary, result) = match result {
             Ok(at_quit) => {
                 let header = at_quit.header;
                 let summary = at_quit.session.map(|session| exit_text(header, &session));
-                (at_quit.transcript, summary.unwrap_or_default(), Ok(()))
+                (at_quit.printed, summary.unwrap_or_default(), Ok(()))
             }
-            Err(error) => (Vec::new(), Vec::new(), Err(error)),
+            Err(error) => (false, Vec::new(), Err(error)),
         };
         // The terminal is restored by now, so this is seen.
         let mut out = io::stdout();
-        let styled = out.is_terminal();
         exit_flush::print(
             &mut out,
             &mut io::stderr(),
             styled,
-            &transcript,
+            printed,
             ended.reason(),
             &summary,
         );
@@ -414,7 +421,7 @@ impl Link {
         if matches!(open.start, OpenStart::Resume { id } if id == opened) {
             open.cwd = root;
         }
-        match Client::open_with_plan_reviews(&self.target, &open, true) {
+        match Client::open_window(&self.target, &open) {
             Ok(seated) => {
                 *self.client() = seated.client;
                 *self.opened() = (
@@ -423,7 +430,7 @@ impl Link {
                 );
                 let modes = seated.opened.catalogs.modes.into_iter();
                 Reconnected::Attached {
-                    snapshot: seated.snapshot,
+                    attached: Box::new(seated.snapshot),
                     daemon: seated.daemon_version,
                     modes: modes.map(|mode| mode.id).collect(),
                 }

@@ -1,14 +1,14 @@
-//! The Subagents' Sessions the UI holds, beside the root: a change to one leaves the root as it
-//! was.
+//! What the UI holds of each Subagent's Session, beside the root: a change to one leaves the root
+//! as it was.
 
 use miso_core::identity::{Same, same_vec_by};
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use uuid::Uuid;
 
 /// The latest Session of each Subagent held, in the order they were first held, so a clone is
 /// cheap to pin and two compare with `Same`.
 #[derive(Debug, Clone, Default)]
-pub struct Copies(imbl::Vector<Session>);
+pub struct Copies(imbl::Vector<Excerpt>);
 
 impl Same for Copies {
     fn same(&self, other: &Self) -> bool {
@@ -17,11 +17,11 @@ impl Same for Copies {
 }
 
 impl Copies {
-    pub fn get(&self, id: Uuid) -> Option<&Session> {
+    pub fn get(&self, id: Uuid) -> Option<&Excerpt> {
         self.0.iter().find(|held| held.id() == id)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Session> {
+    pub fn iter(&self) -> impl Iterator<Item = &Excerpt> {
         self.0.iter()
     }
 
@@ -29,7 +29,7 @@ impl Copies {
     /// Assignment never goes back to running once settled, so a late running version of that
     /// Assignment, or of an earlier one, is dropped. The Subagent's next Assignment is not: it
     /// replaces the settled copy.
-    pub(crate) fn put(&mut self, child: Session) {
+    pub(crate) fn put(&mut self, child: Excerpt) {
         let Some(delegation) = child.delegation() else {
             return;
         };

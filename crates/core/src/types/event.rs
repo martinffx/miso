@@ -208,7 +208,7 @@ pub(super) fn item_id(item: &Item) -> ItemId {
 
 /// Whether a turn's header is in the log. A Streaming assistant turn with no tool item is not:
 /// its header is logged by its first tool call or when it leaves Streaming.
-pub(super) fn is_logged(turn: &Turn) -> bool {
+pub fn is_logged(turn: &Turn) -> bool {
     match turn {
         Turn::Assistant(assistant) => {
             assistant.status != super::AssistantTurnStatus::Streaming

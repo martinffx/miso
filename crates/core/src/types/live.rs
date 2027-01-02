@@ -399,6 +399,11 @@ impl LiveState {
         self.error = Some(Arc::new(error));
     }
 
+    /// Puts back an error read before, as the same `Arc`, or takes the error off.
+    pub fn restore_error(&mut self, error: Option<Arc<AgentError>>) {
+        self.error = error;
+    }
+
     pub fn set_preparation_failures(
         &mut self,
         submission_id: SubmissionId,

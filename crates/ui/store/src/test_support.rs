@@ -1,8 +1,8 @@
 //! Test fixture: a real `LiveSession` over a throwaway store, standing in for the Agent.
 
 use crate::AgentStore;
+use crate::agent::children_slice;
 use crate::agent::remote::fake::FakeConnection;
-use crate::agent::{Copies, children_slice};
 use miso_client::Inbound;
 use miso_client::{
     ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot,
@@ -64,6 +64,44 @@ pub fn disconnect(wire: &FakeConnection, store: &mut AgentStore) {
     store.drain_inbound();
 }
 
+/// The Subagents the fixture's root lists, each with its whole Session, in the order first held.
+/// One that is not delegated is ignored, and an Assignment never goes back to running.
+#[derive(Clone, Default)]
+struct Listed(imbl::Vector<Session>);
+
+impl Listed {
+    fn iter(&self) -> impl Iterator<Item = &Session> {
+        self.0.iter()
+    }
+
+    fn get(&self, id: uuid::Uuid) -> Option<&Session> {
+        self.0.iter().find(|held| held.id() == id)
+    }
+
+    fn put(&mut self, child: Session) {
+        let Some(delegation) = child.delegation() else {
+            return;
+        };
+        match self.0.iter().position(|held| held.id() == child.id()) {
+            Some(index) => {
+                let stale = self.0[index].delegation().is_some_and(|held| {
+                    held.is_settled()
+                        && !delegation.is_settled()
+                        && delegation.assignment_number() <= held.assignment_number()
+                });
+                if !stale && !self.0[index].same(&child) {
+                    self.0[index] = child;
+                }
+            }
+            None => self.0.push_back(child),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        miso_core::identity::same_vec_by(&self.0, &other.0, Same::same)
+    }
+}
+
 /// The Agent stood in for by a real `LiveSession`. `store()` is a Client over a fake Daemon
 /// connection: each `edit`/`publish` reaches it as one protocol Snapshot, which the store folds
 /// on its next `drain_inbound` and shows on the next `pin_root`. A test edit is not a log line,
@@ -73,7 +111,7 @@ pub struct LiveFixture {
     pub wire: FakeConnection,
     seq: Seq,
     /// The Subagents the root lists, each with its Session.
-    children: Copies,
+    children: Listed,
     _dir: tempfile::TempDir,
 }
 
@@ -99,7 +137,7 @@ impl LiveFixture {
             live,
             wire: FakeConnection::default(),
             seq: 0,
-            children: Copies::default(),
+            children: Listed::default(),
             _dir: dir,
         }
     }
@@ -248,7 +286,7 @@ impl LiveFixture {
     pub fn seat_on(&mut self, session: &Session) {
         self.live
             .edit_for_test(|current| *current.live_mut() = Default::default());
-        self.children = Copies::default();
+        self.children = Listed::default();
         self.live.publish_for_test(session);
         self.seq += 1;
         self.wire.reconnects_with(Ok(self.snapshot()));
@@ -343,14 +381,16 @@ pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: S
     !Arc::ptr_eq(&before, &children_slice(store.state()))
 }
 
-/// Plays the Agent: the root's turns now carry `settled`'s result, published; `store` pins the
-/// root and reconciles its children. Reports whether the children slice moved, read through `children_slice`.
+/// Plays the Agent: the root's turns now carry `settled`'s result and it lists the Subagent as
+/// settled, published; `store` pins the root and reads its children. Reports whether the children
+/// slice moved, read through `children_slice`.
 pub fn deliver(fixture: &mut LiveFixture, store: &mut AgentStore, settled: &Session) -> bool {
     assert!(fixture.edit(|root| apply_certain_decider(root, |s| s.import_child_result(settled))));
+    let before = children_slice(store.state());
+    fixture.put_child(settled.clone());
     drain_load(store);
     store.pin_root();
-    let before = children_slice(store.state());
-    store.record_delivered_results();
+    store.observe_children();
     !Arc::ptr_eq(&before, &children_slice(store.state()))
 }
 

@@ -7,6 +7,7 @@
 
 use super::text::TextLayout;
 use crate::projection::{BlockItems, Opened, separator_rows};
+use miso_core::types::TurnId;
 use ratatui::text::Line;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -37,6 +38,16 @@ impl Placed {
     fn height(&self) -> usize {
         self.gap + self.entry.layout.rows().len()
     }
+}
+
+/// What a view is near, in the rows it shows and two views' worth to each side.
+#[derive(Debug, Default)]
+pub struct Near {
+    /// The turns drawn there.
+    pub turns: Vec<TurnId>,
+    /// The gaps there, by the turn each is before, and whether what follows the turns above it
+    /// is wanted rather than what precedes the ones below.
+    pub edges: Vec<(TurnId, bool)>,
 }
 
 /// A Session's text at one width: every entry, in drawn order.
@@ -75,6 +86,63 @@ impl TranscriptLayout {
     /// The entries, in drawn order.
     pub(super) fn entries(&self) -> &[Placed] {
         &self.entries
+    }
+
+    /// Whether the entry at `index` is the line that stands where turns are not held.
+    pub(super) fn is_gap(&self, index: usize) -> bool {
+        matches!(self.entries[index].entry.key, EntryKey::Gap(_))
+    }
+
+    pub fn near(&self, position: Position, height: u16) -> Near {
+        let top = self.top(position, height);
+        let margin = 2 * usize::from(height);
+        let from = self.index_at(top.saturating_sub(margin));
+        let to = top + usize::from(height) + margin;
+        let mut near = Near::default();
+        for (index, placed) in self.entries.iter().enumerate().skip(from) {
+            if placed.top >= to {
+                break;
+            }
+            match placed.entry.key {
+                EntryKey::Gap(turn) => {
+                    // Read into from above: what comes next goes after the turns above. Else,
+                    // as when following or with none above, before the ones below.
+                    let newer = position != Position::Latest
+                        && top < placed.top + placed.gap
+                        && !self.is_front(index);
+                    near.edges.push((turn, newer));
+                }
+                key => near.turns.extend(key.turn()),
+            }
+        }
+        near.turns.dedup();
+        near
+    }
+
+    /// `rows` cut short so that a scroll does not pass over turns that are not held yet: it
+    /// stops with the line that stands for them in view.
+    pub fn stop_at_gap(&self, position: Position, height: u16, rows: isize) -> isize {
+        let top = self.top(position, height);
+        let mut to = top.saturating_add_signed(rows);
+        for placed in &self.entries {
+            if !matches!(placed.entry.key, EntryKey::Gap(_)) {
+                continue;
+            }
+            let row = placed.top + placed.gap;
+            if rows < 0 && top >= row {
+                to = to.max(row);
+            } else if rows > 0 && top < row {
+                to = to.min((row - 1).max(top));
+            }
+        }
+        to as isize - top as isize
+    }
+
+    /// Whether no turn is drawn above the entry at `index`.
+    fn is_front(&self, index: usize) -> bool {
+        self.entries[..index]
+            .iter()
+            .all(|placed| placed.entry.key.turn().is_none())
     }
 
     /// Where the entry named `key` is now, `None` once it is gone.
@@ -250,10 +318,24 @@ impl TranscriptLayout {
 
     /// The anchor of a row no lower than the end, in a layout with entries.
     fn anchor_at(&self, row: usize) -> Anchor {
-        let (index, text_row) = self.locate(row);
+        let (mut index, mut text_row) = self.locate(row);
+        // Turns load where a gap's line stands, and before the first of them above the banner
+        // too. A row there is held by the turn after it, which stays as they load.
+        let gap = self.entries[index..]
+            .iter()
+            .position(|placed| matches!(placed.entry.key, EntryKey::Gap(_)))
+            .map(|after| index + after)
+            .filter(|&gap| gap == index || self.is_front(gap));
+        let mut before = None;
+        if let Some(gap) = gap.filter(|&gap| gap + 1 < self.entries.len()) {
+            index = gap + 1;
+            let Placed { top, gap, .. } = self.entries[index];
+            before = Some((top + gap).saturating_sub(row));
+            text_row = None;
+        }
         let entry = &self.entries[index].entry;
         let place = match text_row {
-            None => Place::Above,
+            None => before.map_or(Place::Above, Place::Before),
             Some(text_row) => {
                 let (line, character) = entry.layout.line_of(entry.layout.offset_at(text_row, 0));
                 if entry.layout.in_table(line) {
@@ -281,7 +363,7 @@ impl TranscriptLayout {
         } else {
             self.entries[index + 1..]
                 .iter()
-                .find(|placed| !placed.entry.movable && placed.height() > 0)
+                .find(|placed| holds_place(placed))
                 .map(|placed| placed.entry.key)
         };
         let neighbour = next.map(Neighbour::Next).or_else(|| {
@@ -289,7 +371,7 @@ impl TranscriptLayout {
                 .iter()
                 .rev()
                 .filter(|_| entry.movable)
-                .find(|placed| !placed.entry.movable && placed.height() > 0)
+                .find(|placed| holds_place(placed))
                 .map(|placed| Neighbour::Previous(placed.entry.key))
         });
         Anchor {
@@ -339,6 +421,7 @@ impl TranscriptLayout {
                 row(number, if same { character } else { 0 })
             }
             Place::Text { .. } | Place::TableRow { .. } => *gap,
+            Place::Before(rows) => return Some((top + gap).saturating_sub(rows)),
         };
         Some(top + within)
     }
@@ -357,11 +440,9 @@ impl TranscriptLayout {
             Some(Neighbour::Previous(key)) => find(key)
                 .and_then(|previous| self.entries.get(previous + 1..index))
                 .is_some_and(|between| {
-                    between.iter().any(|placed| {
-                        !placed.entry.movable
-                            && placed.height() > 0
-                            && placed.entry.key.turn() != key.turn()
-                    })
+                    between
+                        .iter()
+                        .any(|placed| holds_place(placed) && placed.entry.key.turn() != key.turn())
                 }),
             None => false,
         }
@@ -384,4 +465,9 @@ impl TranscriptLayout {
             _ => None,
         }
     }
+}
+
+/// Whether another entry's place can be told by this one.
+fn holds_place(placed: &Placed) -> bool {
+    !placed.entry.movable && placed.height() > 0 && !matches!(placed.entry.key, EntryKey::Gap(_))
 }

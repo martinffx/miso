@@ -27,7 +27,7 @@ fn replying() -> Turn {
 fn render(session: &Session, key: Option<&str>, cache: &mut TurnRenderCache) -> RenderedSession {
     let theme = default_theme();
     let key = key.map(std::sync::Arc::from);
-    let last_queued = LastQueued::of(session, key.as_ref());
+    let last_queued = LastQueued::of(&session.into(), key.as_ref());
     let ctx = RenderContext {
         theme: &theme,
         width: 60,
@@ -35,7 +35,7 @@ fn render(session: &Session, key: Option<&str>, cache: &mut TurnRenderCache) -> 
         verbosity: Verbosity::Normal,
         last_queued: last_queued.as_ref(),
     };
-    render_session_cached(session, ctx, &HashMap::new(), false, cache)
+    render_session_cached(&session.into(), ctx, &HashMap::new(), false, cache)
 }
 
 fn text(lines: &[Line<'_>]) -> Vec<String> {
@@ -191,7 +191,7 @@ fn the_transcript_redraws_the_hint_when_the_turn_or_the_key_changes() {
     let mut cache = TranscriptCache::default();
     let mut hint = |session: &Session, key: Option<&str>| {
         let rows = cache.every_row(TranscriptProps {
-            session: session.clone(),
+            session: session.clone().into(),
             theme: default_theme(),
             width: 60,
             thinking_tick: 0,
@@ -200,6 +200,7 @@ fn the_transcript_redraws_the_hint_when_the_turn_or_the_key_changes() {
             clock_secs: None,
             thinking_clock_secs: None,
             send_key: key.map(std::sync::Arc::from),
+            edges: Default::default(),
         });
         hints(&text(&rows)).join("")
     };

@@ -26,7 +26,7 @@ fn answered_question_card_wraps_at_word_boundaries() {
         )],
     ));
 
-    let rendered = render_session_lines_with_style(&session, &default_theme(), 30);
+    let rendered = render_session_lines_with_style(&(&session).into(), &default_theme(), 30);
     let lines = line_texts(&rendered.to_vec());
     let joined = lines.join(" ");
     assert!(joined.contains("isolation boundary"), "{lines:?}");
@@ -63,7 +63,7 @@ fn pre_blocks_still_wrap_per_character() {
         )],
     ));
     let rendered = render_session_lines_with_live_shell_output(
-        &session,
+        &(&session).into(),
         RenderContext {
             theme: &default_theme(),
             width: 20,
@@ -108,7 +108,7 @@ fn an_unanswered_question_has_no_card() {
         ))],
     ));
 
-    let rendered = render_session_lines_with_style(&session, &default_theme(), 60);
+    let rendered = render_session_lines_with_style(&(&session).into(), &default_theme(), 60);
     let lines = line_texts(&rendered.to_vec());
     assert!(!lines.iter().any(|l| l.contains("question")), "{lines:?}");
     assert!(!lines.iter().any(|l| l.contains("Which plan")), "{lines:?}");

@@ -30,7 +30,7 @@ fn failed_skill_receipt_keeps_error_and_sanitizes_untrusted_arguments() {
     })
     .unwrap();
     apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
-    let text = line_texts(&render_session_lines(&session).to_vec()).join("\n");
+    let text = line_texts(&render_session_lines(&(&session).into()).to_vec()).join("\n");
     assert!(text.contains("Skill review"));
     assert!(text.contains("badargs"));
     assert!(text.contains("unknown_skill"));
@@ -84,7 +84,7 @@ fn skill_receipts_show_name_arguments_and_source_without_body_for_both_origins()
         .push_back(std::sync::Arc::new(user_tool));
     session.turns_mut_for_test().push(user);
     let replay = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
-    let rendered = render_session_lines(&replay);
+    let rendered = render_session_lines(&(&replay).into());
     let text = line_texts(&rendered.to_vec()).join("\n");
     assert!(!text.contains("SECRET FULL"));
     assert!(!text.contains('\u{1b}'));
@@ -149,7 +149,7 @@ fn todo_history_shows_acknowledgements_and_errors_without_checklist_bodies() {
         };
         apply_decider(&mut session, |s| s.settle_provider_tool(id, result)).unwrap();
         apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
-        let rendered = render_session_lines(&session)
+        let rendered = render_session_lines(&(&session).into())
             .to_vec()
             .iter()
             .map(ToString::to_string)
@@ -185,7 +185,7 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
             incomplete_response: "partial findings".into(),
         }),
     );
-    let child_text = render_session_lines(&child)
+    let child_text = render_session_lines(&(&child).into())
         .to_vec()
         .iter()
         .map(ToString::to_string)
@@ -194,7 +194,7 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
     assert!(child_text.contains("Assignment from agent"));
     assert!(child_text.contains("provider unavailable"));
     assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
-    let root_text = render_session_lines(&root)
+    let root_text = render_session_lines(&(&root).into())
         .to_vec()
         .iter()
         .map(ToString::to_string)
@@ -221,7 +221,7 @@ fn an_mcp_tool_card_names_the_call_waiting_done_and_failed() {
                     .with_origin(ToolItemOrigin::provider("fc", "call")),
             )],
         ));
-        line_texts(&render_session_lines(&session).to_vec())
+        line_texts(&render_session_lines(&(&session).into()).to_vec())
     };
     let done = miso_core::types::fixture_tool_result(ToolItemStatus::Completed, "found 3".into());
     let failed = miso_core::tool::ToolResult::from_execution(

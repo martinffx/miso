@@ -15,18 +15,19 @@
 //! pending when it attached first (crash recovery, which any Client may take). Another Client's
 //! restoration is hidden from `pin_root`, so the restoration step never offers it.
 //!
-//! A Snapshot lists the root's Subagents without their Sessions, and the store asks for the ones
-//! it needs (`subagents.rs`). A child's Session feed arrives as updates for another Session id and
-//! folds into a copy of its own (`children.rs`), held beside the root copy, which the children
-//! slice reads.
+//! The store holds a Window of each Session, never the whole of one (`windows.rs`). A Snapshot
+//! lists the root's Subagents, and the store asks for the ones it needs (`subagents.rs`). A
+//! child's Session feed arrives as updates for another Session id and folds into a Window of its
+//! own (`children.rs`), published beside the root, which the children slice reads.
 
 use super::{AgentState, AgentStore, Copies};
 use crate::turn::TurnSummary;
 use miso_client::Inbound;
 use miso_client::{
-    Assembling, Assembly, AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, Gap,
-    GitParams, OpenParams, OpenStart, Pages, ReloadParams, RequestParams, RpcError, SandboxStatus,
-    ServerMessage, ServerResult, Snapshot, TurnsReply, Unfollowable, Update,
+    AttachParams, Attached, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams,
+    OPENING_TURNS, OpenParams, OpenStart, ReloadParams, RequestParams, RpcError, SandboxStatus,
+    ServerError, ServerMessage, ServerResult, Snapshot, TurnRange, TurnsParams, TurnsReply,
+    Unfollowable, Update, Window,
 };
 use miso_core::config::{LoadedConfig, ModelNames};
 use miso_core::file_search::FileReference;
@@ -35,25 +36,30 @@ use miso_core::identity::Same;
 use miso_core::protocol::{
     Action, AgentError, Outcome, Reply, ReplySender, RequestId, SubmissionId,
 };
-use miso_core::replica::{NeedsAttach, Replica};
+use miso_core::replica::NeedsAttach;
 use miso_core::session_log::SessionUpdate;
-use miso_core::session_log::stored_model;
-use miso_core::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
-use miso_core::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
+use miso_core::types::event::{Rejection, SessionField};
+use miso_core::types::{CallSettings, Excerpt, LiveChange, RestoredUserTurn, SessionKind, TurnId};
+use miso_core::view_state::EdgeLoad;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Instant;
 use uuid::Uuid;
 
-mod assembly;
+mod asks;
 mod children;
 /// Where the connection to the Daemon stands, and how it comes back.
 mod connection;
+mod edges;
+mod reads;
 mod reconnect;
 mod self_update;
 pub use connection::{
     ConnectionState, DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, DAEMON_STOPPED_TAKING, SUBAGENT_GONE,
 };
 pub use miso_client::{SelfUpdateParams, SelfUpdateStatus, ShownSettings};
+pub use reads::Page;
 pub use reconnect::{Reached, Reconnected};
 pub use self_update::{Heard, SelfUpdate};
 #[cfg(any(test, feature = "test-support"))]
@@ -64,7 +70,9 @@ mod mcp_tests;
 mod subagents;
 #[cfg(test)]
 mod tests;
+mod windows;
 pub(crate) use subagents::{Fetch, Subagent};
+use windows::{Attaching, Pull, pending_ids, restore_settings};
 
 /// Why a write to the Daemon did not go out.
 #[derive(Debug, PartialEq, Eq)]
@@ -113,16 +121,16 @@ pub struct Reloaded {
     pub model_names: ModelNames,
 }
 
-/// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
+/// Whether the root is being replaced by a Snapshot the store asked for. Updates that arrive
 /// before that Snapshot are older than it, so they are dropped; those that arrive while its turns
-/// are on the way go to the `Assembly`.
+/// are on the way go to `assembling`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Following,
     /// `open{Resume}` is out; the `attach` follows its answer.
     Opening(RequestId),
     Attaching(RequestId),
-    /// The Snapshot came and the root's turns are on the way (`assembly.rs`).
+    /// The Snapshot came and the root's turns are on the way (`windows.rs`).
     Assembling,
 }
 
@@ -164,26 +172,38 @@ pub(super) struct Remote {
     open: OpenParams,
     /// The root the store follows.
     root: Uuid,
-    /// The children followed, each with the last log line folded into its copy.
-    children: children::Followed,
-    /// The Session of each Subagent held.
+    /// The Subagents whose feeds are folded in; an ended one's is not, until it starts again.
+    following: HashSet<Uuid>,
+    /// The Window of each Subagent held.
+    windows: HashMap<Uuid, Window>,
+    /// What `pin_root` pins of `windows`.
     copies: Copies,
     /// The Subagents the root lists, and where the ask for each one's Session has got to.
     subagents: Arc<Vec<Subagent>>,
     /// The Viewed Agent and the Subagent chosen in the Context tab, which a re-attach asks for.
     viewed: Option<Uuid>,
     chosen: Option<Uuid>,
-    /// The root as the Daemon's updates leave it, and the last log line folded into it.
-    replica: Replica,
-    /// What `pin_root` pins: `session` without the restorations the store is not entitled to.
-    published: Session,
+    /// The root as the Daemon's updates and replies leave it.
+    window: Window,
+    /// What `pin_root` pins: `window` without the restorations the store is not entitled to.
+    published: Excerpt,
     /// The reply senders of the requests sent and not answered.
     replies: HashMap<RequestId, ReplySender>,
     recovery: Recovery,
-    /// The root that is being put together, while `recovery` is `Assembling`.
-    assembly: Option<Assembly>,
-    /// The Subagents whose turns are on the way.
-    loading: HashMap<Uuid, Pages>,
+    /// The `attach` answer, while `recovery` is `Assembling`.
+    attaching: Option<Attaching>,
+    /// The `turns` calls that are out, by the Session each is about.
+    pulls: HashMap<Uuid, Pull>,
+    /// The turns asked for at the edges of what is held (`edges.rs`).
+    edges: edges::Edges,
+    /// The page being read and the jump being loaded (`reads.rs`).
+    reads: reads::Reads,
+    /// The turns the view has in use, which are not dropped.
+    in_use: Vec<(Uuid, TurnId)>,
+    /// The time of the frame, which dates the use of turns.
+    now: Instant,
+    /// The turn at the top of the view, while it is held.
+    anchor: Option<TurnId>,
     /// The latest file search.
     files: Files,
     /// The latest git probe.
@@ -192,6 +212,8 @@ pub(super) struct Remote {
     finding: find::Finding,
     /// The latest request to turn Yolo Mode on: when the Daemon refuses it, the error line says so.
     yolo_asked: Option<RequestId>,
+    /// The requests a reconnect or a wake failed, reported once the new root is installed.
+    unanswered: Vec<RequestId>,
     /// The restorations this store shows and acknowledges.
     entitled: HashSet<TurnId>,
     /// The restorations the latest committed lines that added any added, which a file-reference
@@ -231,27 +253,36 @@ impl std::fmt::Debug for Remote {
 }
 
 impl Remote {
-    fn new(daemon: Box<dyn DaemonConnection>, open: OpenParams, snapshot: Snapshot) -> Self {
-        let root = snapshot.session.id();
+    fn new(daemon: Box<dyn DaemonConnection>, open: OpenParams, attached: Attached) -> Self {
+        let Attached { snapshot, turns } = attached;
+        let window = Window::new(turns, Instant::now());
+        let root = window.id();
         let mut remote = Self {
             daemon,
             open,
             root,
-            children: children::Followed::new(),
+            following: HashSet::new(),
+            windows: HashMap::new(),
             copies: Copies::default(),
             subagents: Arc::default(),
             viewed: None,
             chosen: None,
-            replica: Replica::new(0, Session::default()),
-            published: Session::default(),
+            window: window.clone(),
+            published: Excerpt::default(),
             replies: HashMap::new(),
             recovery: Recovery::Following,
-            assembly: None,
-            loading: HashMap::new(),
+            attaching: None,
+            pulls: HashMap::new(),
+            edges: edges::Edges::default(),
+            reads: reads::Reads::default(),
+            in_use: Vec::new(),
+            now: Instant::now(),
+            anchor: None,
             files: Files::Idle,
             git: Git::Idle,
             finding: find::Finding::Idle,
             yolo_asked: None,
+            unanswered: Vec::new(),
             entitled: HashSet::new(),
             appeared: Vec::new(),
             submissions: HashSet::new(),
@@ -266,7 +297,7 @@ impl Remote {
             sandbox: None,
             self_update: Default::default(),
         };
-        remote.fold_snapshot(snapshot);
+        remote.install_root(snapshot, window);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
         // recovery, first to acknowledge) — one a later Snapshot first reveals (recovery after
         // this Client attached, or this store's own rejected file reference whose lines fell in a
@@ -274,14 +305,9 @@ impl Remote {
         // wire says whose it is without a Reply change (decisions T26). Reconsider if a Snapshot
         // or Reply gains restoration ownership, or users report restored text that never comes
         // back.
-        remote.entitled = pending_ids(remote.session()).collect();
+        remote.entitled = pending_ids(&remote.window).collect();
         remote.published = remote.visible();
         remote
-    }
-
-    /// The root as the Daemon's updates leave it.
-    fn session(&self) -> &Session {
-        self.replica.session()
     }
 
     pub(super) fn is_lost(&self) -> bool {
@@ -289,7 +315,7 @@ impl Remote {
     }
 
     /// The root the frame pins.
-    pub(super) fn published(&self) -> &Session {
+    pub(super) fn published(&self) -> &Excerpt {
         &self.published
     }
 
@@ -341,72 +367,6 @@ impl Remote {
         None
     }
 
-    /// Asks the Daemon for the files of the root, in place of any search before it. The Daemon
-    /// sends every file and the Picker ranks them.
-    pub(super) fn search_files(&mut self) {
-        let id = Uuid::new_v4();
-        let call = ClientCall::Files(FilesParams {
-            session_id: self.root,
-        });
-        self.files = if self.write(id, call).is_ok() {
-            Files::Asked(id)
-        } else {
-            Files::Found(Vec::new())
-        };
-    }
-
-    /// The files of the latest search, once the Daemon has answered.
-    pub(super) fn take_files(&mut self) -> Option<Vec<FileReference>> {
-        match std::mem::replace(&mut self.files, Files::Idle) {
-            Files::Found(files) => Some(files),
-            other => {
-                self.files = other;
-                None
-            }
-        }
-    }
-
-    /// Asks the Daemon for the Git Snapshot of the root's Workspace Root. A call that cannot be
-    /// sent is answered as a failed probe, so the Runtime's schedule never waits on it.
-    pub(super) fn probe_git(&mut self) {
-        let id = Uuid::new_v4();
-        let call = ClientCall::Git(GitParams {
-            session_id: self.root,
-        });
-        self.git = if self.write(id, call).is_ok() {
-            Git::Asked(id)
-        } else {
-            Git::Answered(None)
-        };
-    }
-
-    /// The answer to the latest probe, once the Daemon has given it.
-    pub(super) fn take_git(&mut self) -> Option<Option<GitSnapshot>> {
-        match std::mem::replace(&mut self.git, Git::Idle) {
-            Git::Answered(snapshot) => Some(snapshot),
-            other => {
-                self.git = other;
-                None
-            }
-        }
-    }
-
-    /// A probe in flight when the connection drops gets no answer: it ends as a
-    /// failed one.
-    fn abandon_git(&mut self) {
-        if matches!(self.git, Git::Asked(_)) {
-            self.git = Git::Answered(None);
-        }
-    }
-
-    /// A search in flight when the connection drops gets no answer: it ends as one
-    /// that found nothing.
-    fn abandon_files(&mut self) {
-        if matches!(self.files, Files::Asked(_)) {
-            self.files = Files::Found(Vec::new());
-        }
-    }
-
     /// Takes the notice the Daemon left for the UI, if any.
     pub(super) fn take_notice(&mut self) -> Option<TurnSummary> {
         self.notice.take()
@@ -417,44 +377,6 @@ impl Remote {
         self.notice = Some(notice);
     }
 
-    /// Sends `/reload` with the Client config to apply once the Daemon answers successfully.
-    /// Nothing is sent to a Daemon that is stopped or gone.
-    pub(super) fn reload(&mut self, config: LoadedConfig, model_names: ModelNames) -> bool {
-        if !self.connection.reaches_daemon() {
-            let reason = if self.connection.is_stopped() {
-                "the daemon is stopped"
-            } else {
-                "the daemon is not reachable"
-            };
-            self.notice = Some(TurnSummary::Error(format!("could not reload: {reason}")));
-            return false;
-        }
-        if self.reloading.is_some() {
-            self.notice = Some(TurnSummary::Error(
-                "could not reload: the daemon is not reachable".into(),
-            ));
-            return false;
-        }
-        let id = Uuid::new_v4();
-        let call = ClientCall::Reload(ReloadParams {
-            session_id: self.root,
-        });
-        if self.write(id, call).is_ok() {
-            self.reloading = Some((id, config, model_names));
-            true
-        } else {
-            self.notice = Some(TurnSummary::Error(
-                "could not ask the daemon to reload".into(),
-            ));
-            false
-        }
-    }
-
-    /// Takes a successful `/reload` result waiting for the UI to apply.
-    pub(super) fn take_reloaded(&mut self) -> Option<Reloaded> {
-        self.reloaded.take()
-    }
-
     /// Takes the Sandbox a Snapshot told of since the last call.
     pub(super) fn take_sandbox(&mut self) -> Option<SandboxStatus> {
         self.sandbox.take()
@@ -463,11 +385,13 @@ impl Remote {
     /// Folds everything that arrived into the copy and republishes it. A stop or a lost
     /// connection ends the batch: what follows in it belonged to the dead connection, an EOF on
     /// the socket included, and nothing more is read from one either.
-    pub(super) fn drain(&mut self) {
+    pub(super) fn drain(&mut self, now: Instant) {
+        self.now = now;
         self.fold_arrived();
         // What was asked for while folding, as the turns an `attach` does not hold, may have been
         // answered already.
         self.fold_arrived();
+        self.drop_unused();
     }
 
     fn fold_arrived(&mut self) {
@@ -478,17 +402,20 @@ impl Remote {
         if arrived.is_empty() {
             return;
         }
-        let (copy, entitled) = (self.session().clone(), self.entitled.len());
+        let (held, entitled) = (self.window.clone(), self.entitled.len());
         for inbound in arrived {
             if !self.connection.reaches_daemon() {
                 break;
             }
             self.handle(inbound);
         }
-        self.shown.shown_by(self.replica.session());
-        // `visible` builds a new Session when it hides a restoration, so a batch that changed
+        // While a root's turns are on the way the Window still shows the one before it.
+        if self.attaching.is_none() {
+            self.shown.shown_by(&self.window.excerpt());
+        }
+        // `visible` builds a new value when it hides a restoration, so a batch that changed
         // nothing keeps what was published (ADR-0012: no-ops publish nothing).
-        if self.entitled.len() != entitled || !self.session().same(&copy) {
+        if self.entitled.len() != entitled || !self.window.same(&held) {
             self.published = self.visible();
         }
     }
@@ -679,6 +606,9 @@ impl Remote {
                     self.claim_restorations(change);
                     self.root_announced(change);
                 }
+                if self.recovery == Recovery::Following {
+                    self.pull(self.root);
+                }
             }
             Err(Unfollowable::Closed) => self.reopen(),
             Err(Unfollowable::Lagged) => self.attach(),
@@ -713,45 +643,22 @@ impl Remote {
         };
     }
 
-    /// Replaces the copy with `snapshot`, its Session with its Live Changes applied, and asks for
-    /// the Session of each Subagent that is running or looked at (`subagents.rs`).
-    fn fold_snapshot(&mut self, mut snapshot: Snapshot) {
-        if snapshot.sandbox.is_some() {
-            self.sandbox = snapshot.sandbox.take();
-        }
-        let (seq, listed) = (snapshot.seq, std::mem::take(&mut snapshot.subagents));
-        let session = snapshot.into_session();
-        let wanted = self.list_subagents(listed);
-        self.root = session.id();
-        self.appeared.clear();
-        self.claim_missed_restorations(&session);
-        self.replica = Replica::new(seq, with_stored_settings(session));
-        self.assembly = None;
-        self.recovery = Recovery::Following;
-        for id in wanted {
-            self.ask(id);
-        }
-    }
-
-    /// Folds `update` into the copy, and notes the restorations committed lines added: a later
+    /// Folds `update` into the root, and notes the restorations committed lines added: a later
     /// batch that added none leaves them, for the `PreparationFailed` that follows.
     fn fold(&mut self, update: &SessionUpdate) -> Result<(), NeedsAttach> {
-        let before = self.session().clone();
+        let before = self.window.clone();
         let committed = matches!(update, SessionUpdate::Committed(_));
-        self.replica.apply(update)?;
-        if committed && !self.session().same(&before) {
-            let added: Vec<TurnId> = pending_ids(self.session())
+        self.window.apply(update, self.now)?;
+        if committed && !self.window.same(&before) {
+            let added: Vec<TurnId> = pending_ids(&self.window)
                 .filter(|id| !pending_ids(&before).any(|held| held == *id))
                 .collect();
             if !added.is_empty() {
                 self.appeared = added;
             }
         }
-        // Only the settings differ from what the copy folded: they keep what the Daemon stored.
-        let shown = with_stored_settings(self.session().clone());
-        if !shown.same(self.session()) {
-            self.set_session(shown);
-        }
+        // Only the settings differ from what was folded: they keep what the Daemon stored.
+        restore_settings(&mut self.window);
         Ok(())
     }
 
@@ -769,19 +676,10 @@ impl Remote {
         }
     }
 
-    fn replace(&mut self, next: Session) {
-        self.set_session(with_stored_settings(next));
-    }
-
-    /// Makes `next` the copy, at the line the copy had folded.
-    fn set_session(&mut self, next: Session) {
-        self.replica = Replica::new(self.replica.seq(), next);
-    }
-
     /// Shows `message` as the Agent's error, until the next Snapshot replaces it.
     fn show_error(&mut self, message: &str) {
-        let error = LiveChange::Error(Some(AgentError::Other(message.to_owned())));
-        self.replace(self.session().apply_live(&error));
+        let error = AgentError::Other(message.to_owned());
+        self.window.apply_live(&LiveChange::Error(Some(error)));
     }
 
     /// The connection is gone for good: nothing more is sent or answered.
@@ -789,80 +687,30 @@ impl Remote {
         self.connection = ConnectionState::Lost;
         // Nothing is re-attaching now: a Subagent viewed later says why it cannot load.
         self.recovery = Recovery::Following;
+        self.attaching = None;
         self.abandon_git();
         self.abandon_files();
         self.abandon_find();
+        self.abandon_edges("the daemon connection was lost");
+        self.abandon_reads("the daemon connection was lost");
         self.abandon_subagents("the daemon connection was lost");
+        self.pulls.clear();
         // Dropping the senders settles every pending request as failed.
         self.replies.clear();
         self.show_error(message);
     }
-
-    /// The copy without the Pending Restorations this store is not entitled to.
-    fn visible(&self) -> Session {
-        let pending = self.session().pending_restorations();
-        let shown: imbl::Vector<RestoredUserTurn> = pending
-            .iter()
-            .filter(|turn| self.entitled.contains(&turn.turn_id))
-            .cloned()
-            .collect();
-        if shown.len() == pending.len() {
-            return self.session().clone();
-        }
-        let set = |turns| SessionEvent::SessionSet(SessionField::Restorations(turns));
-        self.session().fold(&set(shown)).unwrap_or_else(|error| {
-            // Fail closed: show none rather than another Client's restoration.
-            tracing::warn!(%error, "could not hide restorations; showing none");
-            self.session()
-                .fold(&set(imbl::Vector::new()))
-                .unwrap_or_default()
-        })
-    }
-}
-
-fn pending_ids(session: &Session) -> impl Iterator<Item = TurnId> + '_ {
-    session
-        .pending_restorations()
-        .iter()
-        .map(|turn| turn.turn_id)
-}
-
-/// `session` with the runtime model and effort a Session's serde skips: the model the loop
-/// stored (at start and on every switch), else the saved one, and the saved effort.
-fn with_stored_settings(session: Session) -> Session {
-    let config = session.live().config().cloned();
-    let model = stored_model(&session)
-        .cloned()
-        .or_else(|| config.as_ref().map(|config| config.effective_model()));
-    let Some(model) = model else {
-        return session;
-    };
-    let reasoning_effort = match &config {
-        Some(config) => config.effective_reasoning_effort(),
-        None => session.settings().reasoning_effort,
-    };
-    let settings = CallSettings {
-        model,
-        reasoning_effort,
-    };
-    if *session.settings() == settings {
-        return session;
-    }
-    let mut draft = SessionDraft::new(session);
-    *draft.settings_mut() = settings;
-    draft.into_parts().0
 }
 
 impl AgentStore {
     /// A store whose Agent is the Daemon behind `connection`. `open` is the open the Client made
-    /// (its directory and environment), and `snapshot` what the Client's attach answered: the root,
-    /// which lists its Subagents.
+    /// (its directory and environment), and `attached` what the Client's attach answered: the
+    /// root's last turns, and the Subagents it lists.
     pub fn remote(
         connection: Box<dyn DaemonConnection>,
         open: OpenParams,
-        snapshot: Snapshot,
+        attached: impl Into<Attached>,
     ) -> Self {
-        let remote = Remote::new(connection, open, snapshot);
+        let remote = Remote::new(connection, open, attached.into());
         let root = Some(remote.published().clone());
         let subagents = Arc::clone(remote.subagents());
         Self {
@@ -878,7 +726,12 @@ impl AgentStore {
     /// Folds what the Daemon sent since the last frame into the copy: the Runtime calls it once
     /// per frame, before it observes the Agent.
     pub fn drain_inbound(&mut self) {
-        self.remote.drain();
+        self.drain_at(Instant::now());
+    }
+
+    /// As `drain_inbound`, at the frame's time `now`: turns not used for the TTL are dropped.
+    pub fn drain_at(&mut self, now: Instant) {
+        self.remote.drain(now);
         // A stop the Daemon announced hides its Waiting Sessions at once: nothing could answer
         // one, and a prompt with the keys would hold the user out of the Composer until the next
         // frame pinned the root.

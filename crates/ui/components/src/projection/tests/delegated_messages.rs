@@ -5,7 +5,7 @@ use miso_core::types::{
 };
 
 fn rendered(session: &Session) -> RenderedSession {
-    render_session_lines(session)
+    render_session_lines(&session.into())
 }
 
 /// A Session of a finished turn, a message to a Subagent that is still sending, and a later turn.

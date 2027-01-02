@@ -5,7 +5,7 @@ This context defines the language for terminal rendering and session projection.
 ## Language
 
 **Session Projection**:
-The rendering the UI derives from its Replica of the Session.
+The rendering the UI derives from its Window of the Session.
 _Avoid_: Session itself.
 
 **Component**:
@@ -28,6 +28,14 @@ _Avoid_: Model, global state.
 The Turns of a Session from the earliest unsettled one to the last, or the last Turn alone when none is unsettled. A Turn is unsettled while it can still change, and so is every Turn of the Current Run, which keeps the prompt being answered, queued messages and open tools in the live end. Only a change there is new activity.
 _Avoid_: tail, latest turns.
 
+**Window**:
+The part of a Session's Turns that a Client holds, with the Session's state. It always holds the Live end, says where Turns are missing, and drops those not used for a while. It is never the whole Session and cannot stand for one.
+_Avoid_: partial Session, page, viewport.
+
+**Edge**:
+A place in the Transcript where Turns are not in the Window, marked by a line. Nearing it loads the Turns beside it; the line says while they load, or why they did not, and the next scroll tries again.
+_Avoid_: page break, placeholder.
+
 **Agent Link**:
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 
@@ -36,7 +44,7 @@ The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it k
 _Avoid_: gone Agent, Agent Link.
 
 **Agent Store**:
-The UI's agent client: what the UI knows about the Agent. It holds the Replica of the Session the Daemon serves and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer. A running Subagent's Session is held from the start, and one that finishes while the UI is attached keeps the Session already held. One that had already finished when the UI attached is loaded only once it is the Viewed Agent or is chosen in the Usage and Context Panel, and until then is known by its name, label, colour and outcome. Behind the Daemon it offers the Composer only the restored text its own requests name (its Cancel, its rejected File References) or that was pending when it first attached.
+The UI's agent client: what the UI knows about the Agent. It holds a Window of the Session the Daemon serves and of each Subagent's it needs, and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer. A running Subagent's Window is held from the start, and one that finishes while the UI is attached keeps the Window already held. One that had already finished when the UI attached is loaded only once it is the Viewed Agent or is chosen in the Usage and Context Panel, and until then is known by its name, label, colour and outcome. Behind the Daemon it offers the Composer only the restored text its own requests name (its Cancel, its rejected File References) or that was pending when it first attached.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agent handle.
 
 **Composer Store**:
@@ -60,11 +68,11 @@ A function from the Stores' state to the value a View needs; it caches any scan 
 _Avoid_: Getter, mapper.
 
 **Frame**:
-One pass of the UI: it reads the Replica, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the Tick, which comes less often while nothing changes, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
+One pass of the UI: it reads the Window, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the Tick, which comes less often while nothing changes, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
 _Avoid_: Redraw, wake.
 
 **Frame Step**:
-One named part of a Frame that applies one slice of the Replica, or of the replies that settled, to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice moved. A submission settles when its reply arrives, and a refused Cancel reply releases the interrupt hold.
+One named part of a Frame that applies one slice of the Window, or of the replies that settled, to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice moved. A submission settles when its reply arrives, and a refused Cancel reply releases the interrupt hold.
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:

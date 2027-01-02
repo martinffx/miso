@@ -22,6 +22,7 @@ fn drawn(
     ));
     let mut cache = TranscriptCache::default();
     let layout = cache.lay_out(TranscriptProps {
+        edges: Default::default(),
         opened: Some(Arc::new(opened)),
         ..props(&session, 80, verbosity)
     });

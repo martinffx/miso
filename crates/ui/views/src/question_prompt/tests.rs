@@ -5,6 +5,7 @@ use miso_core::config::ThemeName;
 use miso_core::protocol::Action;
 use miso_core::protocol::QuestionResponse;
 use miso_core::question::{QuestionReply, QuestionSelection};
+use miso_core::types::Session;
 use miso_core::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
 use miso_ui_store::agent::prompt_head;
 use miso_ui_store::test_support::LiveFixture;
@@ -425,7 +426,7 @@ fn escape_before_the_question_was_drawn_is_the_composers_interrupt() {
         sent,
         vec![(
             root,
-            miso_ui_store::test_support::cancel_of(asking.agent.borrow().root().unwrap())
+            miso_ui_store::test_support::cancel_of(asking.live.live.session())
         )]
     );
 }

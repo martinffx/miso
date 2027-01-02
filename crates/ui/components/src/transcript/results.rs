@@ -9,7 +9,7 @@
 use super::position::EntryKey;
 use miso_core::find::{Found, MAX_MATCHES, Pattern, Query, TurnMatches};
 use miso_core::turn::live_end_start;
-use miso_core::types::{Session, Turn, TurnId};
+use miso_core::types::{Excerpt, Turn, TurnId};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -58,9 +58,16 @@ impl Counted {
 impl Results {
     /// `found` for `query`, asked for when the Session was `asked`. It lists nothing until
     /// [`Self::merge`].
-    pub fn new(query: &Query, found: Found, asked: &Session) -> Self {
+    pub fn new(query: &Query, found: Found, asked: &Excerpt) -> Self {
         let turns = asked.turns();
-        let live_end = turns.iter().skip(live_end_start(turns));
+        // Of the turns after the last gap, as the Window's live end is: across a gap an old turn
+        // would reach over turns loaded later, which the Daemon counts.
+        let tail = turns
+            .iter()
+            .rposition(|turn| asked.gap_before(turn.id()))
+            .unwrap_or(0);
+        let tail = turns.clone().skip(tail);
+        let live_end = tail.iter().skip(live_end_start(&tail));
         Self {
             pattern: Pattern::new(query),
             found,
@@ -79,14 +86,23 @@ impl Results {
     /// Lists the matches of the Session as it is `now`. `outside` are those of the entries that
     /// are no turn's, such as the Assignment, which only the UI has: in drawn order, each entry
     /// with its count.
-    pub fn merge(&mut self, now: &Session, outside: &[(EntryKey, usize)]) {
+    pub fn merge(&mut self, now: &Excerpt, outside: &[(EntryKey, usize)]) {
         let mut listed: HashMap<TurnId, Vec<Hit>> = HashMap::new();
+        // The matches of turns not held, by the turn held that the Daemon lists before each.
+        let held: HashSet<TurnId> = now.turns().iter().map(|turn| turn.id()).collect();
+        let mut unheld: HashMap<Option<TurnId>, Vec<Hit>> = HashMap::new();
+        let mut newer = None;
         for found in &self.found.matches {
             let key = EntryKey::Turn {
                 turn: found.turn_id,
                 item: found.item_id,
             };
-            let turn = listed.entry(found.turn_id).or_default();
+            let turn = if held.contains(&found.turn_id) {
+                newer = Some(found.turn_id);
+                listed.entry(found.turn_id).or_default()
+            } else {
+                unheld.entry(newer).or_default()
+            };
             turn.push((key, found.occurrence));
         }
         let mut total = self.found.total;
@@ -100,16 +116,23 @@ impl Results {
             |&(key, count): &(EntryKey, usize)| (0..count).rev().map(move |nth| (key, nth));
         total += outside.iter().map(|(_, count)| count).sum::<usize>();
         hits.extend(newest.into_iter().flat_map(spread));
-        for turn in now.turns().iter().rev() {
+        hits.extend(unheld.remove(&None).into_iter().flatten());
+        // Turns from the first that was live when asked: those loaded since come before it.
+        let live_from = now
+            .turns()
+            .iter()
+            .position(|turn| self.live_end.contains(&turn.id()))
+            .unwrap_or(now.turns().len());
+        for (at, turn) in now.turns().iter().enumerate().rev() {
             let id = turn.id();
             let daemon = listed.remove(&id).unwrap_or_default();
             let settled = !self.live_end.contains(&id)
-                && self
-                    .asked
-                    .get(&id)
-                    .is_some_and(|asked| Arc::ptr_eq(asked, turn) || asked == turn);
+                && self.asked.get(&id).map_or(at < live_from, |asked| {
+                    Arc::ptr_eq(asked, turn) || asked == turn
+                });
             if settled {
                 hits.extend(daemon);
+                hits.extend(unheld.remove(&Some(id)).into_iter().flatten());
                 continue;
             }
             let counted = match self.counted.remove(&id) {
@@ -119,17 +142,8 @@ impl Results {
             total = total.saturating_sub(daemon.len()) + counted.total;
             hits.extend_from_slice(&counted.hits);
             self.counted.insert(id, (Arc::clone(turn), counted));
+            hits.extend(unheld.remove(&Some(id)).into_iter().flatten());
         }
-        // Turns the UI does not hold, which are older than those it does.
-        hits.extend(self.found.matches.iter().filter_map(|found| {
-            let key = EntryKey::Turn {
-                turn: found.turn_id,
-                item: found.item_id,
-            };
-            listed
-                .contains_key(&found.turn_id)
-                .then_some((key, found.occurrence))
-        }));
         hits.extend(oldest.into_iter().flat_map(spread));
         hits.truncate(MAX_MATCHES);
         self.hits = hits;
@@ -183,5 +197,52 @@ impl Results {
 
     fn place(&self, hit: Hit) -> Option<usize> {
         self.hits.iter().position(|&held| held == hit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miso_core::find::Match;
+    use miso_core::types::{AssistantTurn, Item, ResponseItem, Session, TurnStatus};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_turn_loaded_into_a_gap_is_not_counted_again() {
+        // The old turn looks open, as a run that began before the gap does.
+        let turns: Vec<Turn> = [
+            TurnStatus::AwaitingToolResponse,
+            TurnStatus::Finalized,
+            TurnStatus::Finalized,
+        ]
+        .into_iter()
+        .map(|status| {
+            let items = vec![Item::Response(ResponseItem::for_test("needle"))];
+            let at = chrono::DateTime::UNIX_EPOCH;
+            Turn::Assistant(AssistantTurn::for_test(status, at, items))
+        })
+        .collect();
+        let excerpt = |held: &[usize], gap: usize| {
+            let mut session = Session::default();
+            for &n in held {
+                session.turns_mut_for_test().push(turns[n].clone());
+            }
+            Excerpt::new(session, Arc::new(BTreeSet::from([turns[gap].id()])))
+        };
+        // More matches than the answer lists, as past `MAX_MATCHES`.
+        let found = Found {
+            total: 5,
+            matches: vec![Match {
+                turn_id: turns[2].id(),
+                item_id: None,
+                occurrence: 0,
+            }],
+        };
+        let query = Query::try_from("needle".to_owned()).unwrap();
+        let mut results = Results::new(&query, found, &excerpt(&[0, 2], 2));
+
+        results.merge(&excerpt(&[0, 1, 2], 1), &[]);
+
+        assert_eq!(results.total(), 5);
     }
 }

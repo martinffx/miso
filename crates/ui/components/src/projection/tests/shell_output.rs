@@ -18,7 +18,7 @@ fn live_shell_output_is_rendered_without_persisting_streams() {
     ));
 
     let rendered = render_session_lines_with_live_shell_output(
-        &session,
+        &(&session).into(),
         RenderContext {
             theme: &default_theme(),
             width: 80,
@@ -66,7 +66,7 @@ fn runtime_tool_progress_uses_generic_fallback() {
     ));
 
     let rendered = render_session_lines_with_live_shell_output(
-        &session,
+        &(&session).into(),
         RenderContext {
             theme: &default_theme(),
             width: 80,
@@ -120,9 +120,9 @@ fn restored_shell_result_renders_like_the_persisted_session() {
         ))],
     ));
 
-    let persisted_lines = line_texts(&render_session_lines(&session).to_vec());
+    let persisted_lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
     let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
-    let restored_lines = line_texts(&render_session_lines(&restored).to_vec());
+    let restored_lines = line_texts(&render_session_lines(&(&restored).into()).to_vec());
 
     assert_eq!(restored_lines, persisted_lines);
     assert!(
@@ -149,7 +149,7 @@ fn malformed_shell_result_has_safe_fallback() {
         ))],
     ));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
     assert!(
         line_texts(&rendered.to_vec())
             .iter()
@@ -170,7 +170,7 @@ fn a_shell_call_with_unsandboxed_still_shows_its_command() {
         ))],
     ));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines.iter().any(|line| line.contains("cargo fetch")),

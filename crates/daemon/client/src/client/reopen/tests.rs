@@ -243,6 +243,26 @@ fn a_daemon_the_user_stops_as_this_connects_ends_the_wait_at_once() {
     }
 }
 
+/// The same for a Client that attaches for a Window, whose owner connects again on a loss.
+#[test]
+fn a_window_attach_tells_a_drop_during_the_turns_from_a_stop() {
+    for (how, stopped) in [
+        (Serve::CloseDuringTurns, false),
+        (Serve::StopDuringTurns, true),
+    ] {
+        let daemon = daemon(vec![how]);
+
+        let error = Client::open_window(&daemon.target, &open()).err().unwrap();
+
+        assert_eq!(matches!(error, ConnectError::Stopped), stopped, "{error:?}");
+        assert_eq!(
+            matches!(error, ConnectError::Lost(_)),
+            !stopped,
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn a_daemon_that_never_comes_back_is_given_up_on_attempt_in_progress_included() {
     // The silent one would hold its attempt far longer than the wait.

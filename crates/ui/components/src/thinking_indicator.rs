@@ -1,7 +1,7 @@
 use super::footer::format_tokens;
 use chrono::{DateTime, Utc};
 use miso_core::turn::CurrentRun;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -42,7 +42,7 @@ impl TurnProgress {
     /// How far `run`, the Current Run of `session`, has got at `now`: whole seconds since it
     /// began (a clock that ran backwards reads as none yet) and the output tokens of its open
     /// Assistant Turn.
-    pub fn of(now: DateTime<Utc>, session: &Session, run: CurrentRun) -> Self {
+    pub fn of(now: DateTime<Utc>, session: &Excerpt, run: CurrentRun) -> Self {
         let output_tokens = run
             .assistant
             .and_then(|assistant| session.live().turn_output().tokens_for(assistant))

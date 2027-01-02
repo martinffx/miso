@@ -9,12 +9,14 @@ use miso_core::git_snapshot::GitSnapshot;
 use miso_core::mcp_permissions::{McpRule, ServerName};
 use miso_core::protocol::{Action, McpServerChange, RequestId};
 use miso_core::shell_permissions::PermissionRule;
-use miso_core::types::{McpState, Session};
+use miso_core::types::{Excerpt, McpState, TurnId};
+use miso_core::view_state::EdgeLoad;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::turn::TurnSummary;
-pub use remote::{DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL};
+pub use remote::{DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, Page};
 
 mod children;
 mod copies;
@@ -58,7 +60,7 @@ pub(crate) enum AgentLink {
 #[derive(Debug, Default)]
 pub struct AgentState {
     /// The root Session pinned by the last `pin_root`; every selector reads it until the next pin.
-    root: Option<Session>,
+    root: Option<Excerpt>,
     link: AgentLink,
     /// A submission was sent and the Agent has not answered.
     awaiting: Option<AwaitingSubmission>,
@@ -116,12 +118,12 @@ pub fn mode(agent: &AgentStore, startup: &str) -> String {
 /// Selector: whether Auto Approval is on for the root Session. False before a Session is
 /// published.
 pub fn auto_approval(agent: &AgentStore) -> bool {
-    agent.select(Session::auto_approval).unwrap_or(false)
+    agent.select(Excerpt::auto_approval).unwrap_or(false)
 }
 
 /// Selector: whether Yolo Mode is on for the root Session; off before one is published.
 pub fn yolo(agent: &AgentStore) -> bool {
-    agent.select(Session::yolo).unwrap_or(false)
+    agent.select(Excerpt::yolo).unwrap_or(false)
 }
 
 /// Selector: what the root's MCP servers are doing, by pointer: it changes only when the state
@@ -152,7 +154,7 @@ pub fn model_name(agent: &AgentStore, startup: &str, spell: fn(&ModelId) -> Stri
 }
 
 /// The UI's seam to the Agent: a Client of the Daemon, whose updates the store folds into its own
-/// copy of the root.
+/// Windows.
 #[derive(Debug)]
 pub struct AgentStore {
     remote: remote::Remote,
@@ -173,7 +175,7 @@ impl AgentStore {
 
     /// The pinned root. `AgentStore::remote` pins it at construction and `pin_root` refreshes it, so
     /// it is `Some` for a Remote store.
-    pub fn root(&self) -> Option<&Session> {
+    pub fn root(&self) -> Option<&Excerpt> {
         self.state.root.as_ref()
     }
 
@@ -183,7 +185,7 @@ impl AgentStore {
     }
 
     /// Reads the pinned root through `f`; None only when no root is pinned (never, for a Remote store).
-    pub fn select<T>(&self, f: impl FnOnce(&Session) -> T) -> Option<T> {
+    pub fn select<T>(&self, f: impl FnOnce(&Excerpt) -> T) -> Option<T> {
         self.state.root.as_ref().map(f)
     }
 
@@ -272,13 +274,13 @@ impl AgentStore {
     /// Cancel reached the Agent.
     pub fn cancel(&mut self, session: Option<Uuid>) -> bool {
         let session_id = session
-            .or_else(|| self.select(Session::id))
+            .or_else(|| self.select(Excerpt::id))
             .unwrap_or_default();
         let turn_id = self
             .root()
             .filter(|root| root.id() == session_id)
             .or_else(|| self.state.copies.get(session_id))
-            .map(Session::current_turn_id)
+            .map(Excerpt::current_turn_id)
             .unwrap_or_default();
         self.dispatch_to(session_id, Action::Cancel { turn_id })
     }
@@ -343,7 +345,7 @@ impl AgentStore {
     /// not woken. A stopped store's root is the one the frame pinned, so a request cannot reach a
     /// Daemon the user has not started.
     fn dispatch(&mut self, action: Action) -> bool {
-        let root = self.select(Session::id).unwrap_or_default();
+        let root = self.select(Excerpt::id).unwrap_or_default();
         self.dispatch_to(root, action)
     }
 
@@ -367,6 +369,65 @@ impl AgentStore {
                 false
             }
         }
+    }
+
+    /// The turn at the top of the view while it is held, `None` while it follows.
+    pub fn view_from(&mut self, turn: Option<TurnId>) {
+        self.remote.view_from(turn);
+    }
+
+    /// Names the turns on screen, near it, selected or held, by Session, in place of those named
+    /// before. They are in use until others are named.
+    pub fn use_turns(&mut self, turns: Vec<(Uuid, TurnId)>) {
+        self.remote.use_turns(turns);
+    }
+
+    /// Asks for the turns missing before held turn `gap` of `session`, unless asked already:
+    /// those just before it, or when `newer` those just after the turn held before the gap.
+    pub fn load_edge(&mut self, session: Uuid, gap: TurnId, newer: bool) {
+        self.remote.load_edge(session, gap, newer);
+    }
+
+    /// Lets the loads that failed be asked for again.
+    pub fn retry_edges(&mut self) {
+        self.remote.retry_edges();
+    }
+
+    /// How the loads at the edges have got on, by the turn each is before.
+    pub fn edges(&self) -> Arc<HashMap<TurnId, EdgeLoad>> {
+        Arc::clone(self.remote.edge_loads())
+    }
+
+    /// Asks for the turns of `session` after turn `after`, or its first, to read once and not
+    /// keep. `None` when the Daemon cannot be asked.
+    pub fn read_turns(&mut self, session: Uuid, after: Option<TurnId>) -> Option<RequestId> {
+        self.remote.read_turns(session, after)
+    }
+
+    /// The page asked for as `id`, or why there is none, once it came.
+    pub fn take_page(&mut self, id: RequestId) -> Option<Result<Page, Arc<str>>> {
+        self.remote.take_page(id)
+    }
+
+    /// Gives up the page that is out, if one is.
+    pub fn cancel_read(&mut self) {
+        self.remote.cancel_read();
+    }
+
+    /// Loads the turns around `turn` of `session`, for a view that is to show it, in place of
+    /// any jump before.
+    pub fn load_around(&mut self, session: Uuid, turn: TurnId) {
+        self.remote.load_around(session, turn);
+    }
+
+    /// Gives up the jump: its turns, if they still come, are dropped.
+    pub fn cancel_jump(&mut self) {
+        self.remote.cancel_jump();
+    }
+
+    /// Whether the turns of a jump are still on the way.
+    pub fn jumping(&self) -> bool {
+        self.remote.jumping()
     }
 
     /// Has the Daemon scan the root's Workspace Root for the File Reference picker.

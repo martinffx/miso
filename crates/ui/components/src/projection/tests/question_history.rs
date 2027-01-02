@@ -31,7 +31,7 @@ fn question_history_replays_structured_answers_without_registration() {
         "b":{"kind":"none", "note":"café\u{1b}[31m outside"}, "c":{"kind":"skipped"}
     }})));
     let restored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
-    let text = line_texts(&render_session_lines(&restored).to_vec()).join("\n");
+    let text = line_texts(&render_session_lines(&(&restored).into()).to_vec()).join("\n");
     for expected in [
         "Which language?",
         "Rust",
@@ -83,7 +83,7 @@ fn question_history_distinguishes_dismissal_interruption_and_failure() {
         ),
     ] {
         let session = question_history(result);
-        let text = line_texts(&render_session_lines(&session).to_vec()).join("\n");
+        let text = line_texts(&render_session_lines(&(&session).into()).to_vec()).join("\n");
         assert!(text.contains(expected), "{text}");
         assert!(text.contains("Which language?"));
         assert!(!text.contains("Use existing code"));
@@ -93,6 +93,6 @@ fn question_history_distinguishes_dismissal_interruption_and_failure() {
 #[test]
 fn question_history_preserves_generic_fallback_for_unknown_results() {
     let session = question_history(Ok(serde_json::json!({"future":"unknown result"})));
-    let text = line_texts(&render_session_lines(&session).to_vec()).join("\n");
+    let text = line_texts(&render_session_lines(&(&session).into()).to_vec()).join("\n");
     assert!(text.contains("unknown result"));
 }

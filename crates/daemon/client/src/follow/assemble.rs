@@ -117,8 +117,11 @@ impl Pages {
         let page: Vec<PageTurn> = turns.into_iter().map(PageTurn::from).collect();
         let oldest: Option<TurnId> = page.first().map(PageTurn::id);
         let held = self.held.take();
-        let session = std::mem::take(&mut state.session)
-            .with_page(page, held.as_deref().map(|(session, _)| session));
+        let session = std::mem::take(&mut state.session).with_page(
+            page,
+            held.as_deref().map(|(session, _)| session),
+            0,
+        );
         if more_before && let Some(turn) = oldest {
             self.held = Some(Box::new((session, state.seq)));
             return Paged::Ask(self.ask(TurnRange::Before {

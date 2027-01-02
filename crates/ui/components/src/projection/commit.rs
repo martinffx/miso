@@ -11,7 +11,7 @@ use super::render::{block_lines, prepend_blank_lines, text_lines};
 use crate::markdown;
 use crate::theme::UiTheme;
 use miso_core::types::{
-    ApprovedPlan, AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn, UserTurn,
+    ApprovedPlan, AssistantTurn, Excerpt, Item, ItemId, ReasoningItemStatus, Turn, TurnId, UserTurn,
 };
 use ratatui::style::Style;
 use std::collections::{HashMap, HashSet};
@@ -30,13 +30,13 @@ pub struct RenderContext<'a> {
 
 /// Renders in Verbose Mode, so the tests that read card bodies see them.
 #[cfg(test)]
-pub(crate) fn render_session_lines(session: &Session) -> RenderedSession {
+pub(crate) fn render_session_lines(session: &Excerpt) -> RenderedSession {
     render_session_lines_with_style(session, &crate::theme::default_theme(), 0)
 }
 
 #[cfg(test)]
 pub(crate) fn render_session_lines_with_style(
-    session: &Session,
+    session: &Excerpt,
     theme: &UiTheme,
     width: u16,
 ) -> RenderedSession {
@@ -45,7 +45,7 @@ pub(crate) fn render_session_lines_with_style(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn render_session_lines_with_verbosity(
-    session: &Session,
+    session: &Excerpt,
     theme: &UiTheme,
     width: u16,
     verbosity: Verbosity,
@@ -54,7 +54,7 @@ pub fn render_session_lines_with_verbosity(
 }
 
 pub fn render_session_lines_with_style_and_tick(
-    session: &Session,
+    session: &Excerpt,
     theme: &UiTheme,
     width: u16,
     thinking_tick: usize,
@@ -74,7 +74,7 @@ pub fn render_session_lines_with_style_and_tick(
 }
 
 pub(crate) fn render_session_lines_with_live_shell_output(
-    session: &Session,
+    session: &Excerpt,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
 ) -> RenderedSession {
@@ -84,7 +84,7 @@ pub(crate) fn render_session_lines_with_live_shell_output(
 /// Renders the session like [`render_session_lines_with_live_shell_output`], replaying each turn
 /// whose `Arc` is unchanged since the last render of `cache`.
 pub fn render_session_cached(
-    session: &Session,
+    session: &Excerpt,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
     assignment_banner: bool,
@@ -109,7 +109,7 @@ pub struct TurnRenderCache {
     width: u16,
     theme: Option<UiTheme>,
     verbosity: Verbosity,
-    entries: Vec<TurnCacheEntry>,
+    entries: HashMap<TurnId, TurnCacheEntry>,
     /// Turns projected (not replayed) so far.
     #[cfg(test)]
     pub(crate) projected: usize,
@@ -314,7 +314,7 @@ pub(crate) fn turn_blocks(
 }
 
 /// The prompt row at the top of a Subagent's Session: its Assignment.
-pub fn assignment_block(session: &Session, ctx: RenderContext<'_>) -> Option<TurnBlock> {
+pub fn assignment_block(session: &Excerpt, ctx: RenderContext<'_>) -> Option<TurnBlock> {
     let delegation = session.delegation()?;
     let mut text = format!(
         "Assignment from agent {} ({})\n{}",
@@ -441,7 +441,7 @@ pub fn turn_reads_shell_output(
 }
 
 fn render_session(
-    session: &Session,
+    session: &Excerpt,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
     assignment_banner: bool,
@@ -455,10 +455,11 @@ fn render_session(
 
     if let Some(cache) = cache.as_deref_mut() {
         cache.reset_for(&ctx);
-        cache.entries.truncate(session.turns().len());
+        let held: HashSet<TurnId> = session.turns().iter().map(|turn| turn.id()).collect();
+        cache.entries.retain(|id, _| held.contains(id));
     }
 
-    for (turn_index, turn) in session.turns().iter().enumerate() {
+    for turn in session.turns() {
         let prior_empty = rendered.len() == 0;
         let tick = turn_tick(turn, ctx.thinking_tick);
         let last_queued = ctx.last_queued.filter(|last| last.is_under(turn.id()));
@@ -471,7 +472,7 @@ fn render_session(
         let replay = cache
             .as_deref()
             .filter(|_| cacheable)
-            .and_then(|cache| cache.entries.get(turn_index))
+            .and_then(|cache| cache.entries.get(&turn.id()))
             .filter(|entry| {
                 Arc::ptr_eq(&entry.turn, turn)
                     && entry.prior_empty == prior_empty
@@ -501,11 +502,7 @@ fn render_session(
                         last_queued: last_queued.cloned(),
                         lines: Arc::clone(&lines),
                     };
-                    if turn_index < cache.entries.len() {
-                        cache.entries[turn_index] = entry;
-                    } else {
-                        cache.entries.push(entry);
-                    }
+                    cache.entries.insert(turn.id(), entry);
                 }
                 lines
             }

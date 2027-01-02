@@ -2,6 +2,7 @@
 
 use super::tests::{Rig, snapshot};
 use super::*;
+use miso_core::types::Session;
 
 #[test]
 fn a_late_store_starts_with_the_mcp_state_and_a_live_change_replaces_it() {

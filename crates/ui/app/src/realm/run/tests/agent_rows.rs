@@ -181,8 +181,9 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     apply_certain_decider(&mut root, |s| s.import_child_result(&child));
     apply_certain_decider(&mut root, |s| s.select_child_results());
     apply_certain_decider(&mut root, Session::accept_child_results);
-    // Root attribution wins even before a terminal child snapshot arrives.
+    // The root's end of the child wins even before a terminal child snapshot arrives.
     model.publish(root.clone());
+    model.child_ended(&child);
     assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
     if let Turn::Assistant(turn) = &mut root.turns_mut_for_test()[0] {
         turn.set_status_for_test(AssistantTurnStatus::Finalized {

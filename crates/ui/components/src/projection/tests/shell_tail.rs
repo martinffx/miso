@@ -67,7 +67,7 @@ fn render_width(
     width: u16,
 ) -> Vec<String> {
     let rendered = render_session_lines_with_live_shell_output(
-        session,
+        &session.into(),
         RenderContext {
             theme: &default_theme(),
             width,
@@ -311,8 +311,12 @@ fn a_successful_or_stopped_user_shell_call_is_one_line_in_both_modes() {
     for (status, result, marker_style) in cases {
         let session = finished_user_shell(status, result);
         for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
-            let rendered =
-                render_session_lines_with_verbosity(&session, &default_theme(), 60, verbosity);
+            let rendered = render_session_lines_with_verbosity(
+                &(&session).into(),
+                &default_theme(),
+                60,
+                verbosity,
+            );
             let lines = rendered.to_vec();
             assert_eq!(
                 trimmed_line_texts(&lines),
@@ -329,8 +333,12 @@ fn a_successful_or_stopped_user_shell_call_is_one_line_in_both_modes() {
 fn settled_rows(status: ToolItemStatus, result: miso_core::tool::ToolResult) -> Vec<String> {
     let session = finished_user_shell(status, result);
     let [normal, verbose] = [Verbosity::Normal, Verbosity::Verbose].map(|verbosity| {
-        let rendered =
-            render_session_lines_with_verbosity(&session, &default_theme(), 60, verbosity);
+        let rendered = render_session_lines_with_verbosity(
+            &(&session).into(),
+            &default_theme(),
+            60,
+            verbosity,
+        );
         trimmed_line_texts(&rendered.to_vec())
     });
     assert_eq!(normal, verbose);
@@ -443,7 +451,7 @@ fn a_finished_model_shell_call_keeps_its_card() {
         ))],
     ));
 
-    let verbose = trimmed_line_texts(&render_session_lines(&session).to_vec());
+    let verbose = trimmed_line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert_eq!(verbose[0], "⏺ shell(bd ready)");
     assert!(

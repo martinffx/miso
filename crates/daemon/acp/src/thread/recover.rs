@@ -139,7 +139,7 @@ impl Restore {
     /// What is already waiting to be restored stands.
     fn remember(&mut self, root: &Session) {
         self.asked.clear();
-        self.shown = std::mem::take(&mut self.shown).or_of(root);
+        self.shown = std::mem::take(&mut self.shown).or_of(&root.into());
     }
 
     /// Gives up restoring `part`; the value that was to be restored, if any.
@@ -473,10 +473,10 @@ impl Owner {
         }
         let replicas = self.follow.replicas();
         let (root, open) = (replicas.root(), !replicas.unfinished().is_empty());
-        if goes_on_in(root, &shown, open) {
+        if goes_on_in(&root.into(), &shown, open) {
             return Ok(());
         }
-        match self.restore.shown.ask_mode(root, open) {
+        match self.restore.shown.ask_mode(&root.into(), open) {
             Some(action) => self.ask_to_restore(Part::Mode, action),
             None => self.not_restored(Part::Mode, &shown)?,
         }
@@ -488,7 +488,7 @@ impl Owner {
     /// asked for and the root has another Model than `shown`, the held prompts end.
     fn restore_model(&mut self, shown: Option<ModelId>) -> Result<(), Stop> {
         let root = self.follow.replicas().root();
-        if let Some(action) = self.restore.shown.ask_model(root) {
+        if let Some(action) = self.restore.shown.ask_model(&root.into()) {
             self.ask_to_restore(Part::Model, action);
         } else if let Some(shown) = shown
             && stored_model(root).is_some_and(|given| *given != shown)
@@ -669,7 +669,9 @@ impl Owner {
         self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
         self.assembly = None;
-        self.restore.shown.shown_by(self.follow.replicas().root());
+        self.restore
+            .shown
+            .shown_by(&self.follow.replicas().root().into());
         self.load_listed();
         self.settle_updates()
     }

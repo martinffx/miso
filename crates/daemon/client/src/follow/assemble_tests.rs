@@ -11,13 +11,13 @@ use super::{Paged, Pages};
 use crate::protocol::{ClientCall, ClientMessage, MAX_LINE_BYTES, RpcError, TurnRange, TurnsReply};
 
 /// The Daemon's Session and its last line.
-struct Daemon {
-    session: Session,
-    seq: Seq,
+pub(crate) struct Daemon {
+    pub(crate) session: Session,
+    pub(crate) seq: Seq,
 }
 
 impl Daemon {
-    fn new(turns: usize) -> Self {
+    pub(crate) fn new(turns: usize) -> Self {
         let turns = (0..turns)
             .map(|n| {
                 let item = Item::Response(ResponseItem::for_test(&format!("turn {n}")));
@@ -49,7 +49,7 @@ impl Daemon {
     }
 
     /// Commits `event`, and what the Client is sent of it.
-    fn commit(&mut self, event: SessionEvent) -> SessionUpdate {
+    pub(crate) fn commit(&mut self, event: SessionEvent) -> SessionUpdate {
         self.session = self.session.fold(&event).unwrap();
         self.seq += 1;
         SessionUpdate::Committed(vec![LogLine {
@@ -61,12 +61,12 @@ impl Daemon {
         }])
     }
 
-    fn id(&self, turn: usize) -> TurnId {
+    pub(crate) fn id(&self, turn: usize) -> TurnId {
         self.session.turns()[turn].id()
     }
 
     /// Rewrites the text of turn `turn`.
-    fn change(&mut self, turn: usize, text: &str) -> SessionUpdate {
+    pub(crate) fn change(&mut self, turn: usize, text: &str) -> SessionUpdate {
         let turn_id = self.id(turn);
         let Turn::Assistant(assistant) = &*self.session.turns()[turn] else {
             panic!("an assistant turn");
@@ -82,7 +82,7 @@ impl Daemon {
         })
     }
 
-    fn remove(&mut self, turn: usize) -> SessionUpdate {
+    pub(crate) fn remove(&mut self, turn: usize) -> SessionUpdate {
         let turn_id = self.id(turn);
         self.commit(SessionEvent::TurnRemoved { turn_id })
     }

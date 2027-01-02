@@ -116,7 +116,7 @@ impl Rig {
 
     /// The connection drops and is made again to a Daemon built as `daemon`.
     fn reconnect_to(&mut self, daemon: &str) {
-        let session = self.harness.model.root().unwrap();
+        let session = self.harness.model.published_session();
         let snapshot = Snapshot::of(0, session, Vec::new());
         self.wire()
             .reconnects_with_version(Ok(snapshot), version(daemon));
@@ -141,7 +141,7 @@ impl Rig {
 
     /// Sends "hi" to a stopped Daemon, which a Daemon built as `daemon` answers the wake of.
     fn wake_on(&mut self, daemon: &str) {
-        let session = self.harness.model.root().unwrap();
+        let session = self.harness.model.published_session();
         let snapshot = Snapshot::of(0, session, Vec::new());
         self.wire()
             .wakes_with_version(Ok(snapshot), version(daemon));
@@ -279,7 +279,7 @@ fn a_build_the_handover_says_was_tried_is_not_relaunched_for() {
 #[test]
 fn an_open_question_delays_the_relaunch_until_it_closes() {
     let mut rig = Rig::new("miso 0.3.0");
-    let before = rig.harness.model.root().unwrap();
+    let before = rig.harness.model.published_session();
     present_question(&mut rig.harness.model);
 
     rig.reconnect_to("0.3.0+new");

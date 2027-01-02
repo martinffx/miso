@@ -1,8 +1,17 @@
 use super::*;
 use crate::test_support::{approving, ask, asking, gate_request};
 use miso_core::types::{
-    Approver, apply_certain_decider, apply_decider, apply_start_assistant_turn,
+    Approver, Excerpt, Session, apply_certain_decider, apply_decider, apply_start_assistant_turn,
 };
+
+/// `waiting_sessions` of these Sessions as the store holds them.
+fn waiting_sessions<'a>(
+    root: &Session,
+    children: impl IntoIterator<Item = &'a Session>,
+) -> Vec<WaitingSession> {
+    let children: Vec<Excerpt> = children.into_iter().map(Excerpt::from).collect();
+    super::waiting_sessions(&Excerpt::from(root), &children)
+}
 
 #[test]
 fn children_wait_in_the_order_their_copies_are_held() {

@@ -367,7 +367,7 @@ fn carrying_out_a_cancel_sends_it_holds_the_interruption_and_disarms_the_exit() 
         scene.requests(),
         vec![(
             scene.root_id(),
-            miso_ui_store::test_support::cancel_of(scene.agent.borrow().root().unwrap())
+            miso_ui_store::test_support::cancel_of(scene._live.live.session())
         )]
     );
     assert_eq!(
@@ -398,7 +398,7 @@ fn carrying_out_a_drawn_approval_cancels_the_root_session() {
         scene.requests(),
         vec![(
             scene.root_id(),
-            miso_ui_store::test_support::cancel_of(scene.agent.borrow().root().unwrap())
+            miso_ui_store::test_support::cancel_of(scene._live.live.session())
         )]
     );
 }
@@ -408,7 +408,7 @@ fn carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels() 
     use miso_core::protocol::Decision;
     use miso_core::types::Session;
     let mut scene = Scene::over(settled());
-    let root = scene.agent.borrow().root().unwrap().clone();
+    let root = scene._live.live.session().clone();
     let metadata = test_support::child_with_outcome(&root, "Reviewer", None)
         .delegation()
         .unwrap()
@@ -683,8 +683,7 @@ fn a_shell_draft_awaiting_its_submission_is_not_closed_but_cancels_the_work() {
 /// A Scene viewing a Subagent the root lists, with that agent's draft shown, as the Runtime's
 /// focus step leaves it.
 fn viewing_a_subagent(mut scene: Scene) -> (Scene, uuid::Uuid) {
-    let child =
-        test_support::child_with_outcome(scene.agent.borrow().root().unwrap(), "general", None);
+    let child = test_support::child_with_outcome(scene._live.live.session(), "general", None);
     let id = child.id();
     scene._live.put_child(child);
     scene.agent.borrow_mut().drain_inbound();
@@ -772,7 +771,7 @@ fn carrying_out_the_view_interrupts_stops_only_the_viewed_subagent_or_returns_to
 /// An idle main with a finished child's result on its way to the model.
 fn delivering() -> Scene {
     let mut scene = Scene::over(settled());
-    let root = scene.agent.borrow().root().unwrap().clone();
+    let root = scene._live.live.session().clone();
     let outcome = RunOutcome::Completed {
         response: "done".into(),
     };
@@ -812,7 +811,7 @@ fn a_delivery_held_by_a_provider_pause_is_active_work_that_esc_and_ctrl_c_cancel
             scene.requests(),
             vec![(
                 scene.root_id(),
-                miso_ui_store::test_support::cancel_of(scene.agent.borrow().root().unwrap())
+                miso_ui_store::test_support::cancel_of(scene._live.live.session())
             )],
             "{source:?} {draft:?}"
         );
@@ -874,7 +873,7 @@ fn while_the_daemon_is_stopped_esc_cancels_no_stale_work() {
 #[test]
 fn while_the_daemon_is_stopped_ctrl_c_in_a_subagents_view_cancels_nothing() {
     let mut scene = Scene::over(settled());
-    let root = scene.agent.borrow().root().unwrap().clone();
+    let root = scene._live.live.session().clone();
     let child = test_support::child_with_outcome(&root, "general", None);
     let child_id = child.id();
     scene._live.put_child(child);

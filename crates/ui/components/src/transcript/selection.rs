@@ -9,11 +9,13 @@
 //! snapshot is the pinned props here: the Session is persistent, so no layout or entry is copied.
 
 use super::cache::{TranscriptCache, TranscriptProps};
-use super::position::{EntryKey, Placed, Position, TranscriptLayout};
+use super::gather::{Chunk, Gather, copied};
+use super::position::{EntryKey, Position, TranscriptLayout};
 use super::text::TextLayout;
-use crate::markdown::copy::{markdown, plain_text};
+use miso_core::types::TurnId;
 use ratatui::layout::Rect;
 use std::ops::Range;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// What a press takes, and a drag extends by.
@@ -189,31 +191,55 @@ impl Selection {
     pub fn copied(&self, cache: &mut TranscriptCache) -> Option<Copied> {
         let layout = self.lay_out(cache);
         let span = self.span(layout)?;
-        let mut lines = Vec::new();
+        copied((span.start.entry..=span.end.entry).filter_map(|index| chunk(layout, index, &span)))
+    }
+
+    /// The copy to gather page by page, when turns that are selected are not held. `None` when
+    /// they all are, and [`Self::copied`] has them.
+    pub fn gather(&self, cache: &mut TranscriptCache) -> Option<Gather> {
+        let layout = self.lay_out(cache);
+        let span = self.span(layout)?;
+        let turns = self.pinned.session.turns();
+        let mut gather = Gather::new(self.pinned.clone());
+        let mut missing = false;
         for index in span.start.entry..=span.end.entry {
-            let Placed { entry, gap, .. } = &layout.entries()[index];
-            if entry.layout.rows().is_empty() {
-                continue;
-            }
-            let joins = !lines.is_empty();
-            let at = lines.len();
-            lines.extend(
-                entry
-                    .layout
-                    .selected_lines(offsets(&entry.layout, index, &span)),
-            );
-            if joins && let Some(line) = lines.get_mut(at) {
-                line.newlines = 1 + gap;
+            let key = layout.entries()[index].entry.key;
+            if let EntryKey::Gap(before) = key {
+                let at = turns.iter().position(|turn| turn.id() == before)?;
+                let after = at.checked_sub(1).and_then(|at| turns.get(at));
+                gather.missing(after.map(|turn| turn.id()), before);
+                missing = true;
+            } else if let Some(chunk) = chunk(layout, index, &span) {
+                gather.held(chunk);
             }
         }
-        let trimmed = |text: String| {
-            let text = text.trim_matches('\n');
-            (!text.is_empty()).then(|| text.to_string())
-        };
-        Some(Copied {
-            text: trimmed(plain_text(&lines))?,
-            markdown: markdown(&lines).and_then(trimmed),
-        })
+        missing.then_some(gather)
+    }
+
+    /// The turns the ends are in, which must stay held for the selection to stand.
+    pub fn end_turns(&self) -> Vec<TurnId> {
+        [
+            self.origin.start,
+            self.origin.end,
+            self.head.start,
+            self.head.end,
+        ]
+        .into_iter()
+        .filter_map(|end| end.key.turn())
+        .collect()
+    }
+
+    /// Takes in the turns `live` has loaded or dropped between those pinned, so that the view
+    /// can move through them. Nothing is taken while an end's turn is not there.
+    pub fn follow(&mut self, live: &TranscriptProps) {
+        let held = |id| live.session.turns().iter().any(|turn| turn.id() == id);
+        if !self.end_turns().into_iter().all(held) {
+            return;
+        }
+        if let Some(session) = self.pinned.session.following(&live.session) {
+            self.pinned.session = session;
+        }
+        self.pinned.edges = Arc::clone(&live.edges);
     }
 
     /// What is selected, `None` once the entry of an end is gone.
@@ -223,6 +249,19 @@ impl Selection {
         let end = found(self.origin.end)?.max(found(self.head.end)?);
         Some(start..end)
     }
+}
+
+/// The lines the entry at `index` gives to `span`, which reaches it; none for one that draws
+/// nothing or stands for missing turns.
+fn chunk(layout: &TranscriptLayout, index: usize, span: &Range<Found>) -> Option<Chunk> {
+    let entry = &layout.entries()[index].entry;
+    if entry.layout.rows().is_empty() || layout.is_gap(index) {
+        return None;
+    }
+    Some(Chunk {
+        joined: entry.joined,
+        lines: entry.layout.kept_lines(offsets(&entry.layout, index, span)),
+    })
 }
 
 /// The part of an entry's text that is in `span`, which reaches the entry.
@@ -262,7 +301,13 @@ impl Hit {
             return None;
         }
         let row = row.min(height.saturating_sub(1));
-        let (index, text_row) = layout.locate(layout.top(position, height) + usize::from(row));
+        let (mut index, mut text_row) =
+            layout.locate(layout.top(position, height) + usize::from(row));
+        // The line for missing turns goes as they load, so no end names it: the cell is the
+        // start of what is below.
+        if layout.is_gap(index) && index + 1 < layout.entries().len() {
+            (index, text_row) = (index + 1, None);
+        }
         let text = &layout.entries()[index].entry.layout;
         let end = |offset| End::at(layout, index, offset);
         // A blank row between entries is the start of the one below.

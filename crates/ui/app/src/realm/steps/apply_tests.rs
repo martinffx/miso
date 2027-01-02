@@ -6,6 +6,7 @@ use miso_core::protocol::{
     Action, AgentError, Decision, Outcome, QuestionId, QuestionResponse, Reply,
 };
 use miso_core::question::QuestionReply;
+use miso_core::types::Session;
 use miso_core::types::event::Rejection;
 use miso_core::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus};
 use miso_core::types::{apply_decider, apply_model};

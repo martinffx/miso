@@ -16,8 +16,9 @@ use miso_core::identity::{Same, same_vec, same_vec_by};
 use miso_core::protocol::{
     Outcome, PreparationFailure, PreparationFailureReason, ProviderStatus, QuestionId, Reply,
 };
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use miso_core::types::event::Rejection;
+use miso_core::view_state::{EntryKey, Position};
 use miso_ui_store::agent::remote::SelfUpdateStatus;
 use miso_ui_store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, PromptFailure, Settled, WaitingKind, is_awaiting,
@@ -25,30 +26,30 @@ use miso_ui_store::agent::{
 };
 use miso_ui_store::agent::{Copies, SubmissionSource};
 use miso_ui_store::turn::{
-    SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
-    write_turn,
+    SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn, write_turn,
 };
 use miso_ui_store::ui::{
-    PickerRequest, UiAction, config_open, inspected, trust_awaited, update_offered, usage_context,
+    PickerRequest, UiAction, config_open, inspected, transcript_position, trust_awaited,
+    update_offered, usage_context,
 };
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// What the Runtime observed last: the root, and the Subagents' copies held with it.
-pub(super) type Seen = (Session, Copies);
+pub(super) type Seen = (Excerpt, Copies);
 
 /// Whether the copies are not those last observed: another Session, no previous root, or a
 /// Subagent that changed.
-fn copies_moved(previous: Option<&Seen>, now: &Session, copies: &Copies) -> bool {
+fn copies_moved(previous: Option<&Seen>, now: &Excerpt, copies: &Copies) -> bool {
     !previous.is_some_and(|(root, held)| root.id() == now.id() && held.same(copies))
 }
 
 /// Whether `slice` of `now` is not that of `previous`: another Session, or no previous root.
 fn moved<T>(
-    previous: Option<&Session>,
-    now: &Session,
-    slice: impl Fn(&Session) -> T,
+    previous: Option<&Excerpt>,
+    now: &Excerpt,
+    slice: impl Fn(&Excerpt) -> T,
     same: impl Fn(&T, &T) -> bool,
 ) -> bool {
     !previous
@@ -89,13 +90,13 @@ fn prompt_moved(previous: Option<WaitingKind>, now: Option<WaitingKind>) -> Opti
 }
 
 /// New-session step: the Session id was replaced. A first Session is not a replacement.
-fn new_session(previous: Option<&Session>, now: &Session) -> bool {
+fn new_session(previous: Option<&Excerpt>, now: &Excerpt) -> bool {
     previous.is_some_and(|previous| previous.id() != now.id())
 }
 
 /// Checklist step: whether the Checklist collapses back to compact, for another Session or
 /// cleared todos.
-fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
+fn checklist_collapses(previous: Option<&Excerpt>, now: &Excerpt) -> bool {
     match previous {
         None => now.todos().is_empty(),
         Some(previous) if previous.id() != now.id() => true,
@@ -106,7 +107,7 @@ fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
 /// Project Servers step: the root, or what its `.mcp.json` says, changed. The question closes, and
 /// opens again only for an unanswered file, so an answer given by anyone closes it and a new
 /// version asks afresh.
-fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
+fn project_servers_moved(previous: Option<&Excerpt>, now: &Excerpt) -> bool {
     moved(
         previous,
         now,
@@ -116,7 +117,7 @@ fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
 }
 
 /// Agents step: launch order and delivery.
-fn agents(previous: Option<&Session>, now: &Session, children: bool) -> AgentsMoved {
+fn agents(previous: Option<&Excerpt>, now: &Excerpt, children: bool) -> AgentsMoved {
     let turns = moved(
         previous,
         now,
@@ -137,7 +138,7 @@ fn agents(previous: Option<&Session>, now: &Session, children: bool) -> AgentsMo
 }
 
 /// Restorations step: the pending restorations moved.
-fn restorations(previous: Option<&Session>, now: &Session) -> bool {
+fn restorations(previous: Option<&Excerpt>, now: &Excerpt) -> bool {
     moved(
         previous,
         now,
@@ -148,13 +149,13 @@ fn restorations(previous: Option<&Session>, now: &Session) -> bool {
 
 /// Restore step: the pending restorations moved, or a submission settled or failed this frame.
 /// (The Agent closing runs it too, from the close handler.)
-fn restore(previous: Option<&Session>, now: &Session, settled: bool) -> bool {
+fn restore(previous: Option<&Excerpt>, now: &Excerpt, settled: bool) -> bool {
     settled || restorations(previous, now)
 }
 
 /// Error step, first half: the preparation batch (the root's epoch and failures, or a child)
 /// moved.
-fn preparation(previous: Option<&Session>, now: &Session, children: bool) -> bool {
+fn preparation(previous: Option<&Excerpt>, now: &Excerpt, children: bool) -> bool {
     children
         || moved(
             previous,
@@ -169,7 +170,7 @@ fn preparation(previous: Option<&Session>, now: &Session, children: bool) -> boo
 
 /// Error and hold release steps: the turn summary's inputs moved. A child's progress is none of
 /// them. (A settled outcome-bearing reply to the root also releases the hold; `apply` adds that.)
-fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
+fn turn_inputs(previous: Option<&Excerpt>, now: &Excerpt) -> bool {
     !previous.is_some_and(|previous| TurnInputs::of(previous).holds_for(now))
 }
 
@@ -219,7 +220,7 @@ pub(super) fn observe(
     if settled.cancel_refused {
         dispatch_turn(ui, TurnAction::Hold(None));
     }
-    let Some(session) = agent.borrow().select(Session::clone) else {
+    let Some(session) = agent.borrow().select(Excerpt::clone) else {
         let mut refocus = false;
         settle_submission(settled.submission, agent, ui, composer, &mut refocus);
         apply_prompt_failures(&settled.prompt_failures, agent, ui);
@@ -252,12 +253,24 @@ pub(super) fn observe(
 }
 
 /// Subagent step: asks for the Session of the Viewed Agent, if the store does not hold it, and
-/// forgets the Context tab's choice once that tab is gone.
+/// tells the store which turn is at the top of a held view, and forgets the Context tab's choice
+/// once that tab is gone.
 fn request_subagents(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
-    let (viewed, choosing) = ui
-        .borrow()
-        .select(|ui| (inspected(ui), usage_context(ui).is_some()));
+    let (viewed, choosing, position) = ui.borrow().select(|ui| {
+        (
+            inspected(ui),
+            usage_context(ui).is_some(),
+            transcript_position(ui),
+        )
+    });
     let mut agent = agent.borrow_mut();
+    agent.view_from(match position {
+        Position::Reading(anchor) => match anchor.entry {
+            EntryKey::Turn { turn, .. } | EntryKey::WorkGroup { turn, .. } => Some(turn),
+            EntryKey::Banner | EntryKey::Assignment | EntryKey::Error | EntryKey::Gap(_) => None,
+        },
+        Position::Latest => None,
+    });
     agent.view_subagent(viewed);
     if !choosing {
         agent.choose_subagent(None);
@@ -271,7 +284,7 @@ fn request_subagents(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
 /// settled draft, a panel opened).
 fn apply(
     previous: Option<&Seen>,
-    (session, copies): (&Session, &Copies),
+    (session, copies): (&Excerpt, &Copies),
     settled: Settled,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
@@ -302,7 +315,6 @@ fn apply(
         agent.borrow_mut().observe_children();
     }
     if moved.delivery {
-        agent.borrow_mut().record_delivered_results();
         agent.borrow_mut().observe_prompts();
     }
     // Settle before restoring: the restored text goes ahead of the draft the settle left.
@@ -325,7 +337,7 @@ fn apply(
 }
 
 /// Restore step: offers the pending restorations to the Composer.
-fn restore_step(session: &Session, agent: &Shared<AgentStore>, composer: &Shared<ComposerStore>) {
+fn restore_step(session: &Excerpt, agent: &Shared<AgentStore>, composer: &Shared<ComposerStore>) {
     flush_restorations(agent, composer);
     agent
         .borrow_mut()
@@ -682,7 +694,7 @@ fn rejection_wording(reason: &Rejection) -> String {
 /// derived turn summary; `handled_error` is the cursor.
 fn apply_error(
     preparation_moved: bool,
-    session: &Session,
+    session: &Excerpt,
     inputs_moved: bool,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
@@ -714,7 +726,7 @@ fn apply_error(
 /// Shows the preparation failures of the root and of each child that are new. Returns whether any
 /// was shown.
 fn report_preparation_failures(
-    session: &Session,
+    session: &Excerpt,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
 ) -> bool {
@@ -779,15 +791,14 @@ fn preparation_wording(failures: &[PreparationFailure]) -> String {
 /// settled or the Session no longer says work is active. The Agent keeps draining the cancelled
 /// stream and a delta it publishes derives an active turn, which must not bring the spinner back.
 /// Release is permanent: a later open turn shows the spinner.
-fn release_hold(inputs_moved: bool, session: &Session, ui: &Shared<UiStore>) {
+fn release_hold(inputs_moved: bool, session: &Excerpt, ui: &Shared<UiStore>) {
     if !inputs_moved {
         return;
     }
     let Some(held) = ui.borrow().select(|state| state.turn.hold) else {
         return;
     };
-    if !(TurnState::holds_interrupted(session, held)
-        && SessionTurn::of(session).summary.is_active())
+    if !(TurnState::holds_interrupted(session, held) && session.session_turn().summary.is_active())
     {
         dispatch_turn(ui, TurnAction::Hold(None));
     }

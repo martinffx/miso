@@ -13,7 +13,8 @@ use miso_core::protocol::{PreparationFailure, PreparationFailureReason};
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::LiveDelta;
-use miso_core::types::{Effort, Item, RawSession};
+use miso_core::types::event::{SessionDraft, SessionEvent};
+use miso_core::types::{Effort, Item, RawSession, Session};
 use std::collections::BTreeMap;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
@@ -60,7 +61,7 @@ impl Rig {
         self.update(Update::Committed { lines });
     }
 
-    pub(super) fn session(&self) -> Session {
+    pub(super) fn session(&self) -> Excerpt {
         self.store.root().expect("pinned").clone()
     }
 
@@ -127,7 +128,7 @@ fn todos(texts: &[&str]) -> SessionEvent {
     ))
 }
 
-fn todo_texts(session: &Session) -> Vec<String> {
+fn todo_texts(session: &Excerpt) -> Vec<String> {
     session
         .todos()
         .iter()
@@ -234,7 +235,7 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         provider_pause: None,
     });
 
-    assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
+    assert_eq!(rig.store.root().map(Excerpt::id), Some(rig.root));
     assert_eq!(todo_texts(rig.store.root().unwrap()), ["first"]);
     assert_eq!(mode(&rig.store, "startup"), "plan");
 }
@@ -423,12 +424,7 @@ fn a_reopen_the_daemon_refuses_ends_the_store() {
 fn lines_that_do_not_fold_attach_again() {
     let mut rig = Rig::new();
 
-    rig.commit(vec![line(
-        1,
-        SessionEvent::TurnRemoved {
-            turn_id: Uuid::new_v4(),
-        },
-    )]);
+    rig.commit(unfoldable(1));
 
     let calls = rig.calls();
     assert!(matches!(
@@ -967,6 +963,7 @@ fn a_request_to_turn_yolo_on_that_landed_before_a_reconnect_shows_no_error() {
 mod additive;
 mod assembly;
 mod children;
+mod errors;
 mod files;
 mod git;
 mod on_demand;
@@ -974,6 +971,8 @@ mod reload;
 mod restorations;
 mod stop;
 mod stop_subagents;
+mod windows;
+use windows::unfoldable;
 
 /// The Subagents whose turns the store asked for, once for each time.
 fn asked_subagents(wire: &FakeConnection) -> Vec<Uuid> {

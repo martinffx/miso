@@ -383,7 +383,7 @@ fn the_prompt_gets_the_rows_it_wants() {
 fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
     let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
-    let child = viewport_child(model.root().as_ref().unwrap(), "Reviewer");
+    let child = viewport_child(&model.published_session(), "Reviewer");
     let child_id = child.id();
     model.publish_child(child);
     model.update_published(|session| {

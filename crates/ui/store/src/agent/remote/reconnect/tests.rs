@@ -3,7 +3,7 @@ use crate::agent::remote::fake::FakeConnection;
 use crate::agent::{AgentStore, SubmissionSource, agent_gone, mode};
 use crate::test_support::open_params;
 use crate::turn::TurnSummary;
-use miso_client::{ClientMessage, Inbound, ServerMessage, ServerResult};
+use miso_client::{ClientMessage, Inbound, ServerMessage, ServerResult, Snapshot};
 use miso_core::config::{Config, ConfigState, ModelId};
 use miso_core::protocol::{Action, Outcome, Reply};
 use miso_core::types::{

@@ -603,7 +603,9 @@ impl Owner {
             Err(gap) => return self.gap(gap),
         };
         if changed {
-            self.restore.shown.shown_by(self.follow.replicas().root());
+            self.restore
+                .shown
+                .shown_by(&self.follow.replicas().root().into());
             self.send_updates()?;
             self.acknowledge();
             self.sync_requests();

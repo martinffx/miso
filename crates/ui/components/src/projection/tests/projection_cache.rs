@@ -39,7 +39,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     let turns = session.turns().len();
 
     render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
@@ -50,7 +50,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     apply_response_text(&mut session, " line grows").unwrap();
     cache.projected = 0;
     render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
@@ -61,7 +61,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     // Nothing changed: every turn is replayed.
     cache.projected = 0;
     render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
@@ -71,7 +71,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
 
     // A new width invalidates every turn.
     render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 30),
         &HashMap::new(),
         true,
@@ -87,7 +87,7 @@ fn an_unchanged_turn_shares_its_segment_across_renders() {
     let mut session = long_session_with_streaming_tail();
 
     let first = render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
@@ -95,7 +95,7 @@ fn an_unchanged_turn_shares_its_segment_across_renders() {
     );
     apply_response_text(&mut session, " line grows").unwrap();
     let second = render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
@@ -124,14 +124,14 @@ fn cached_output_is_identical_to_uncached_output() {
         apply_response_text(&mut session, delta).unwrap();
         for width in [40, 25, 40] {
             let cached = render_session_cached(
-                &session,
+                &(&session).into(),
                 verbose_ctx(&theme, width),
                 &HashMap::new(),
                 true,
                 &mut cache,
             );
             let plain = render_session_lines_with_style_and_tick(
-                &session,
+                &(&session).into(),
                 &theme,
                 width,
                 0,
@@ -142,14 +142,19 @@ fn cached_output_is_identical_to_uncached_output() {
     }
     apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
     let cached = render_session_cached(
-        &session,
+        &(&session).into(),
         verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
     );
-    let plain =
-        render_session_lines_with_style_and_tick(&session, &theme, 40, 0, Verbosity::Verbose);
+    let plain = render_session_lines_with_style_and_tick(
+        &(&session).into(),
+        &theme,
+        40,
+        0,
+        Verbosity::Verbose,
+    );
     assert_eq!(line_texts_of(&cached), line_texts_of(&plain));
 }
 

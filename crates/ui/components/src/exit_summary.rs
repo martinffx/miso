@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::footer::{SEPARATOR, format_cached, format_cost, format_totals};
 use crate::text::width as cells;
 use miso_core::provider::types::{MicroUsd, TokenCounts};
-use miso_core::types::{Session, SessionUsage};
+use miso_core::types::{Excerpt, SessionUsage};
 use ratatui::text::Line;
 
 /// A root Session `miso --resume` can reopen, with its usage, Subagents included.
@@ -18,7 +18,7 @@ pub struct ResumableSession {
 
 impl ResumableSession {
     /// None for a root with no turns, as it then has no Session Log.
-    pub fn of(root: &Session, usage: SessionUsage) -> Option<Self> {
+    pub fn of(root: &Excerpt, usage: SessionUsage) -> Option<Self> {
         (!root.is_root_without_turns()).then(|| Self {
             id: root.id(),
             usage,
@@ -91,6 +91,7 @@ mod tests {
     use super::*;
     use crate::banner::{self, SandboxNotice};
     use crate::theme::UiTheme;
+    use miso_core::types::Session;
     use miso_core::types::{CallCost, CallUsage, ContextFill};
 
     const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
@@ -271,7 +272,7 @@ mod tests {
     #[test]
     fn a_session_with_no_turns_cannot_be_resumed() {
         assert_eq!(
-            ResumableSession::of(&Session::default(), SessionUsage::default()),
+            ResumableSession::of(&(&Session::default()).into(), SessionUsage::default()),
             None
         );
     }

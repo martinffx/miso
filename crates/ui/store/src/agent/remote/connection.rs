@@ -17,7 +17,6 @@ use super::{
 };
 use miso_client::{ClientCall, ShutdownParams};
 use miso_core::protocol::{Reply, RequestId};
-use miso_core::session_log::stored_model;
 use miso_core::types::event::Rejection;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -122,12 +121,12 @@ impl Remote {
         let shown = self.shown_settings();
         match self.daemon.reconnect(&self.open_params()) {
             Reconnected::Attached {
-                snapshot,
+                attached,
                 daemon,
                 modes,
             } => {
                 let message = restarted.then(|| format!("Restarted on miso {daemon}"));
-                self.follow_reopened(*snapshot, daemon, &modes, shown, failed);
+                self.follow_reopened(*attached, daemon, &modes, shown, failed);
                 if let Some(message) = message {
                     self.queue_notice(TurnSummary::Notice(message));
                 }
@@ -156,6 +155,7 @@ impl Remote {
         self.connection = ConnectionState::Stopped;
         self.refusal = None;
         self.recovery = Recovery::Following;
+        self.attaching = None;
         self.self_update.forget();
         // The Daemon is going: what the dead connection still holds — an EOF in this batch or a
         // later one included — is its own traffic, so read and drop it.
@@ -182,17 +182,17 @@ impl Remote {
         let shown = self.shown_settings();
         let reason = match self.daemon.wake(&self.open_params()) {
             Reconnected::Attached {
-                snapshot,
+                attached,
                 daemon,
                 modes,
             } => {
-                let model = stored_model(self.session()).cloned();
-                self.follow_reopened(*snapshot, daemon, &modes, shown.clone(), failed);
+                let model = self.window.excerpt().stored_model().cloned();
+                let next = self.follow_reopened(*attached, daemon, &modes, shown.clone(), failed);
                 // Published at once: the submission is resolved and written before the frame
                 // drains again, so it must see the root the wake opened. The pinned root stays as
                 // the frame pinned it, so no selector reads another Session mid-frame.
                 self.published = self.visible();
-                match self.changed_since(&shown, model.as_ref(), &modes) {
+                match self.changed_since(&next, &shown, model.as_ref(), &modes) {
                     Some(changed) => changed,
                     None => {
                         // Only now, for what is restored is not the submission, whose own write
@@ -245,6 +245,10 @@ impl Remote {
         self.abandon_git();
         self.abandon_files();
         self.abandon_find();
+        self.abandon_edges("the daemon connection was lost");
+        self.abandon_reads("the daemon connection was lost");
+        // No answer is coming for the turns asked for either.
+        self.pulls.clear();
         if self.reloading.take().is_some() {
             self.queue_notice(TurnSummary::Error(
                 "the daemon restarted during /reload; run /reload again".into(),

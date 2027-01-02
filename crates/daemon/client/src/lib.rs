@@ -8,6 +8,7 @@ mod protocol;
 mod restore;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
+mod window;
 
 pub use client::hello::{Standing, Started, StopOutcome, Target};
 pub use client::reopen::{Patience, Reopening, reopen};
@@ -27,6 +28,7 @@ pub use protocol::{
     ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
     Snapshot, TurnRange, TurnsParams, TurnsReply, Unfollowable, Update, Writer, progress,
 };
+pub use window::{Attached, OPENING_TURNS, Window};
 
 pub use restore::{ShownSettings, goes_on_in};
 

@@ -14,7 +14,7 @@ use crate::interrupt::{InterruptSource, Interrupter};
 use crate::types::UiMsg;
 use miso_core::protocol::{QuestionId, QuestionResponse};
 use miso_core::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use miso_core::types::normalize_note;
 use miso_ui_components::text::sanitize_terminal_text;
 use miso_ui_store::agent::{
@@ -97,7 +97,7 @@ impl QuestionPrompt {
         let (root, shown) = {
             let agent = self.agent.borrow();
             let shown = prompt_head(agent.state()).and_then(|head| head.shown_question().cloned());
-            (agent.select(Session::id), shown)
+            (agent.select(Excerpt::id), shown)
         };
         if root != self.root {
             self.root = root;

@@ -343,11 +343,11 @@ fn a_turn_of_answers_and_cards_draws_as_fresh_until_it_settles() {
 
     {
         let mut turns = session.turns_mut_for_test();
-        let Turn::Assistant(turn) = &turns[1] else {
+        let Turn::Assistant(turn) = &mut turns[1] else {
             panic!("not an Assistant Turn");
         };
-        let items = turn.items().iter().map(|item| Item::clone(item)).collect();
-        turns[1] = assistant(TurnStatus::Finalized, items);
+        let ended_at = at();
+        turn.set_status_for_test(miso_core::types::AssistantTurnStatus::Finalized { ended_at });
     }
 
     assert_as_fresh(&mut view, &session, "settled");

@@ -11,7 +11,7 @@ use miso_core::config::{DirectoryTrust, ModelNames, ProviderTable, SpinnerVerbs,
 use miso_core::git_snapshot::GitSnapshot;
 use miso_core::keymap::{Chord, KeyAction, Keymap};
 use miso_core::protocol::ProviderStatus;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use miso_core::view_state::{CursorStyle, ExitConfirmation, ListCursor, Position, Verbosity};
 use semver::Version;
 use std::sync::{Arc, LazyLock};
@@ -764,7 +764,7 @@ impl UiState {
     /// The frame's clock in whole seconds while a shell call of `session` runs, else `None`. Only a
     /// running shell publishes a start time, and settling removes it, so a Session with none leaves
     /// the clock unread.
-    pub fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
+    pub fn shell_clock_secs(&self, session: &Excerpt) -> Option<i64> {
         session
             .live()
             .tool_progress()

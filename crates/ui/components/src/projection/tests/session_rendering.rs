@@ -10,7 +10,7 @@ fn finalized_user_and_assistant_turns_render_in_order() {
         .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Finalized, &["hi\nthere"]));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -36,7 +36,7 @@ fn finalized_exchanges_are_separated_by_blank_lines() {
         &["Hi! What would you like to work on?"],
     ));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -61,7 +61,7 @@ fn multi_item_user_turns_render_in_submission_order() {
         UserTurnStatus::Done,
     ));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -77,7 +77,7 @@ fn a_streaming_answer_draws_its_complete_and_partial_lines() {
         &["complete one\ncomplete two\npartial"],
     ));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -98,7 +98,7 @@ fn a_queued_user_turn_after_a_streaming_answer_is_laid_out_in_order() {
         .turns_mut_for_test()
         .push(user_turn(Uuid::new_v4(), "follow up"));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -121,7 +121,7 @@ fn multi_item_queued_user_turns_after_a_streaming_answer_render_each_message() {
         UserTurnStatus::Pending,
     ));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -151,7 +151,7 @@ fn an_empty_streaming_answer_does_not_break_the_turns_around_it() {
         .turns_mut_for_test()
         .push(user_turn(Uuid::new_v4(), "follow up"));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -167,7 +167,7 @@ fn rendered_lines_are_sanitized() {
         &["safe\u{1b}[31munsafe"],
     ));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(line_texts(&rendered.to_vec()), ["⏺ safeunsafe"]);
 }
@@ -194,7 +194,7 @@ fn a_running_answer_grows_in_place_as_more_text_arrives() {
     };
     response.push_text_for_test(" more");
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
     assert_eq!(
         line_texts(&rendered.to_vec()),
         [
@@ -226,7 +226,7 @@ fn a_closed_assistant_turn_keeps_its_thinking_card_before_a_user_shell_call() {
             ToolItemStatus::Completed,
         ));
 
-        let lines = line_texts(&render_session_lines(&session).to_vec());
+        let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
         assert!(
             lines.iter().any(|line| line.contains("shell(ls)")),
             "{status:?}: {lines:?}"
@@ -278,7 +278,7 @@ fn a_running_user_shell_call_renders_a_shell_card_with_live_output() {
     ));
 
     let rendered = render_session_lines_with_live_shell_output(
-        &session,
+        &(&session).into(),
         RenderContext {
             theme: &default_theme(),
             width: 80,
@@ -318,7 +318,7 @@ fn a_user_shell_call_is_one_standard_shell_card_with_its_status_and_output() {
         ToolItemStatus::Completed,
     ));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert_eq!(
         lines
@@ -351,7 +351,7 @@ fn a_user_turn_hides_its_read_tool_items_but_shows_its_shell_call() {
         .turns_mut_for_test()
         .push(Turn::User(turn.with_tool_item(read)));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines.iter().any(|line| line.contains("shell(ls)")),
@@ -376,7 +376,7 @@ fn a_recorded_user_shell_call_and_the_text_after_it_both_draw() {
         .turns_mut_for_test()
         .push(user_turn(Uuid::new_v4(), "after"));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines.iter().any(|line| line.contains("shell(ls)")),
@@ -399,7 +399,7 @@ fn an_interrupted_assistant_turn_renders_its_partial_output() {
         .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Interrupted, &["cut off"]));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(line_texts(&rendered.to_vec()), ["⏺ cut off"]);
 }
@@ -426,7 +426,7 @@ fn interrupted_assistant_tool_output_renders_with_assistant_history() {
             ],
         )));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(
         line_texts(&rendered.to_vec()),

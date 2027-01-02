@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::DateTime;
 
 use super::event::{ApplyError, LiveDelta, SessionEvent, is_logged};
-use super::{Session, SummaryTurn, Turn, TurnHeader, TurnId};
+use super::{Session, SummaryTurn, Turn, TurnHeader, TurnId, Turns};
 
 /// A turn of a `turns` reply as a Session holds it.
 #[derive(Debug, Clone)]
@@ -39,12 +39,26 @@ impl Session {
         self.oversized.contains(&id)
     }
 
-    /// This Session, the state a reply carries, with the turns of that reply (`page`) in front of
-    /// those of `held`. One held too is replaced by the reply's, which is where the Daemon has it.
-    pub fn with_page(mut self, page: Vec<PageTurn>, held: Option<&Session>) -> Session {
+    /// This Session, the state a reply carries, with the turns of that reply (`page`) among those
+    /// of `held`, after its first `at`. One held too is replaced by the reply's, which is where the
+    /// Daemon has it.
+    pub fn with_page(mut self, page: Vec<PageTurn>, held: Option<&Session>, at: usize) -> Session {
         let paged: HashSet<TurnId> = page.iter().map(PageTurn::id).collect();
         self.turns = imbl::Vector::new();
         self.oversized = imbl::OrdSet::new();
+        let keep = |session: &mut Session, held: &Session, turn: &Arc<Turn>| {
+            if !paged.contains(&turn.id()) {
+                if held.oversized.contains(&turn.id()) {
+                    session.oversized.insert(turn.id());
+                }
+                session.turns.push_back(Arc::clone(turn));
+            }
+        };
+        if let Some(held) = held {
+            for turn in held.turns.iter().take(at) {
+                keep(&mut self, held, turn);
+            }
+        }
         for turn in page {
             let turn = match turn {
                 PageTurn::Whole(turn) => turn,
@@ -67,13 +81,19 @@ impl Session {
             self.turns.push_back(turn);
         }
         if let Some(held) = held {
-            for turn in held.turns.iter().filter(|turn| !paged.contains(&turn.id())) {
-                if held.oversized.contains(&turn.id()) {
-                    self.oversized.insert(turn.id());
-                }
-                self.turns.push_back(Arc::clone(turn));
+            for turn in held.turns.iter().skip(at) {
+                keep(&mut self, held, turn);
             }
         }
+        self
+    }
+
+    /// This Session's state with `turns` in place of its own, `oversized` saying which of them
+    /// are markers.
+    pub(super) fn with_turns(mut self, turns: Turns, oversized: impl Fn(TurnId) -> bool) -> Self {
+        let ids = turns.iter().map(|turn| turn.id());
+        self.oversized = ids.filter(|id| oversized(*id)).collect();
+        self.turns = turns;
         self
     }
 

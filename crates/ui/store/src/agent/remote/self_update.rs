@@ -107,7 +107,7 @@ impl Remote {
 
     /// The `update/status` notification.
     pub(super) fn self_update_told(&mut self, status: SelfUpdateStatus) {
-        let asks = (self.session().live().config())
+        let asks = (self.window.live().config())
             .is_some_and(|config| config.saved.update == SelfUpdateSetting::Ask);
         let updates = &mut self.self_update;
         if updates.latest.as_ref().is_some_and(|l| l.status == status) {

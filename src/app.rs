@@ -80,6 +80,7 @@ impl MisoUi {
         self,
         agent: AgentStore,
         quit: Arc<std::sync::atomic::AtomicBool>,
+        print: miso_ui::Print,
     ) -> io::Result<AtQuit> {
         let theme = self.theme;
         // Set here, where the UI really runs, so no test reads or writes the user's picks.
@@ -95,6 +96,7 @@ impl MisoUi {
             selection_metadata,
             catalog,
             quit,
+            print,
             relaunch: self.relaunch,
         };
         tokio::task::spawn_blocking(move || miso_ui::run(agent, options))

@@ -29,7 +29,7 @@ fn changed(name: &str, diff: &str) -> Session {
 }
 
 fn lines(session: &Session, verbosity: Verbosity) -> Vec<Line<'static>> {
-    render_session_lines_with_verbosity(session, &default_theme(), 80, verbosity).to_vec()
+    render_session_lines_with_verbosity(&session.into(), &default_theme(), 80, verbosity).to_vec()
 }
 
 #[test]

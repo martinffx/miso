@@ -7,7 +7,7 @@ fn consecutive_response_items_merge_into_one_answer_block() {
         .turns_mut_for_test()
         .push(assistant_turn(TurnStatus::Finalized, &["hello", " world"]));
 
-    let rendered = render_session_lines(&session);
+    let rendered = render_session_lines(&(&session).into());
 
     assert_eq!(line_texts(&rendered.to_vec()), ["⏺ hello world"]);
 }

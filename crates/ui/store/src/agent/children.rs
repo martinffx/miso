@@ -1,13 +1,12 @@
 //! The Agent Store's children slice: the child (delegated) sessions the root lists, loaded or
-//! not, with the history the Session no longer states: the order they launched in and the results
-//! the root delivered. A gated step updates it when the children, their listing or the root's
-//! turns moved; the new-Session step clears it.
+//! not, with the history the Session no longer states: the order they launched in. A gated step
+//! updates it when the children or their listing moved; the new-Session step clears it.
 
 use super::remote::{Fetch, Subagent};
 use super::{AgentState, AgentStore, Copies};
 use miso_client::{ListedState, ListedSubagent};
 use miso_core::identity::Same;
-use miso_core::types::{AgentColor, RunOutcome, Session, SessionUsage, Turn};
+use miso_core::types::{AgentColor, Excerpt, RunOutcome, SessionUsage};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -19,9 +18,9 @@ pub enum History {
     Listed,
     /// Asked for, or joined when it started, and not here yet.
     Loading,
-    /// The child's latest Session. Its live state carries the tool progress and the error shown
-    /// for the child.
-    Loaded(Box<Session>),
+    /// What is held of the child's latest Session. Its live state carries the tool progress and the
+    /// error shown for the child.
+    Loaded(Box<Excerpt>),
     /// The Daemon would not load it, with its reason. Viewing it again asks again.
     Failed(Arc<str>),
 }
@@ -62,7 +61,7 @@ impl About {
         }
     }
 
-    fn of_session(session: &Session) -> Option<Self> {
+    fn of_session(session: &Excerpt) -> Option<Self> {
         let delegation = session.delegation()?;
         Some(Self {
             definition: delegation.definition.clone(),
@@ -83,11 +82,6 @@ pub struct ChildView {
     /// Assigned once, the first time this child is seen, so agents display in launch order
     /// rather than by their (effectively random) UUID.
     launch_seq: u64,
-    /// The latest outcome the root recorded in a `DelegatedResult` attribution for this child,
-    /// with the number of the Assignment it ends. It takes precedence over the outcome known of
-    /// the child for that Assignment, so a later root compaction that removes the turn does not
-    /// lose it. A newer Assignment of the child takes precedence over it.
-    delivered: Option<(u32, RunOutcome)>,
 }
 
 impl ChildView {
@@ -111,22 +105,18 @@ impl ChildView {
         &self.history
     }
 
-    /// The child's Session, once loaded.
-    pub fn session(&self) -> Option<&Session> {
+    /// What is held of the child's Session, once loaded.
+    pub fn session(&self) -> Option<&Excerpt> {
         match &self.history {
             History::Loaded(session) => Some(session),
             History::Listed | History::Loading | History::Failed(_) => None,
         }
     }
 
-    /// The outcome to display: the root's delivered attribution if recorded for the child's
-    /// current Assignment, otherwise what its Session or its listing shows. An open newer
-    /// Assignment therefore shows none, whatever was delivered for an earlier one.
+    /// How its latest Assignment ended, as its Session or the root's listing says. An open newer
+    /// Assignment shows none.
     pub fn outcome(&self) -> Option<&RunOutcome> {
-        match &self.delivered {
-            Some((number, outcome)) if self.about.assignment_number <= *number => Some(outcome),
-            _ => self.about.outcome.as_ref(),
-        }
+        self.about.outcome.as_ref()
     }
 }
 
@@ -171,6 +161,13 @@ impl Children {
             let about = copy
                 .and_then(About::of_session)
                 .filter(|about| about.assignment_number >= listed.assignment_number)
+                .map(|mut about| {
+                    // The root can have ended what the copy still holds open.
+                    if about.assignment_number == listed.assignment_number {
+                        about.outcome = about.outcome.or(listed.outcome.clone());
+                    }
+                    about
+                })
                 .unwrap_or(listed);
             let history = match (copy, &entry.fetch) {
                 (_, Fetch::Failed(reason)) => History::Failed(Arc::clone(reason)),
@@ -197,12 +194,12 @@ impl Children {
             if existing.is_some_and(|view| view.about == about && view.history.same(&history)) {
                 continue;
             }
-            let known = existing.map(|view| (view.launch_seq, view.delivered.clone()));
+            let known = existing.map(|view| view.launch_seq);
             let data = Arc::make_mut(&mut self.data);
-            let (launch_seq, delivered) = known.unwrap_or_else(|| {
+            let launch_seq = known.unwrap_or_else(|| {
                 let sequence = data.next_launch_seq;
                 data.next_launch_seq += 1;
-                (sequence, None)
+                sequence
             });
             data.views.insert(
                 id,
@@ -211,40 +208,8 @@ impl Children {
                     about,
                     history,
                     launch_seq,
-                    delivered,
                 },
             );
-        }
-    }
-
-    /// Records the delivered outcome of each child the root's `DelegatedResult` turns name
-    /// (possibly straight from running, when the root's turn is seen before the child's settling
-    /// version), keeping it even if a later compaction removes the turn. A child that delivered
-    /// several results keeps its latest Assignment's.
-    fn record_delivered_results(&mut self, root: &Session) {
-        for turn in root.turns() {
-            if let Turn::DelegatedResult(delegated) = &**turn {
-                let result = delegated.attribution();
-                let id = result.child_session_id;
-                let Some(view) = self.data.views.get(&id) else {
-                    continue;
-                };
-                let number = result.assignment_number;
-                let moved = match &view.delivered {
-                    None => true,
-                    Some((held, outcome)) => {
-                        number > *held || (number == *held && *outcome != result.outcome)
-                    }
-                };
-                if !moved {
-                    continue;
-                }
-                // Copy-on-write only when something moved, so an unchanged pass keeps the `Arc`.
-                let data = Arc::make_mut(&mut self.data);
-                if let Some(view) = data.views.get_mut(&id) {
-                    view.delivered = Some((number, result.outcome.clone()));
-                }
-            }
         }
     }
 }
@@ -303,7 +268,6 @@ impl AgentStore {
     pub fn observe_listing(&mut self) {
         if !Arc::ptr_eq(&self.state.subagents, &self.state.children.listing) {
             self.observe_children();
-            self.record_delivered_results();
         }
     }
 
@@ -340,14 +304,6 @@ impl AgentStore {
         total
     }
 
-    /// Reconciles the children against the `DelegatedResult` turns of the pinned root.
-    pub fn record_delivered_results(&mut self) {
-        let AgentState { root, children, .. } = &mut self.state;
-        if let Some(root) = root {
-            children.record_delivered_results(root);
-        }
-    }
-
     /// Forgets every child, as a new Session starts; launch order starts again from zero.
     pub fn clear_children(&mut self) {
         if has_children(&self.state) {
@@ -364,6 +320,7 @@ mod tests {
     };
     use miso_core::protocol::AgentError;
     use miso_core::provider::types::TokenCounts;
+    use miso_core::types::Session;
     use miso_core::types::{
         CallCost, CallUsage, ContextFill, apply_certain_decider, apply_decider,
     };
@@ -411,7 +368,6 @@ mod tests {
         let before = children_slice(store.state());
 
         store.observe_children();
-        store.record_delivered_results();
         assert!(Arc::ptr_eq(&before, &children_slice(store.state())));
 
         let second = child_with_outcome(fixture.live.session(), "second", None);
@@ -516,7 +472,7 @@ mod tests {
         let settled = with_outcome(&running, completed());
         publish_child(&mut fixture, &mut store, settled.clone());
 
-        assert!(deliver(&mut fixture, &mut store, &settled));
+        deliver(&mut fixture, &mut store, &settled);
         assert!(self::child(store.state(), id).unwrap().outcome().is_some());
 
         // A finished Subagent's Session is only sent again while it is viewed.
@@ -546,11 +502,9 @@ mod tests {
     }
 
     #[test]
-    fn a_delivered_result_survives_root_compaction() {
-        let (mut store, mut fixture) = store();
-        let running = child_with_outcome(fixture.live.session(), "general", None);
-        let id = running.id();
-        publish_child(&mut fixture, &mut store, running.clone());
+    fn a_listed_outcome_shows_over_a_copy_that_still_says_running() {
+        let parent = Session::new();
+        let running = child_with_outcome(&parent, "general", None);
         let failed = with_outcome(
             &running,
             Some(RunOutcome::Failed {
@@ -558,16 +512,11 @@ mod tests {
                 incomplete_response: "partial".into(),
             }),
         );
-        deliver(&mut fixture, &mut store, &failed);
+        let mut children = Children::default();
 
-        // The root drops the DelegatedResult turn (compaction), and the child's own listed
-        // Session still says it is running.
-        fixture.edit(|root| root.turns_mut_for_test().clear());
-        store.drain_inbound();
-        store.pin_root();
-        store.record_delivered_results();
+        sync_listed(&mut children, &[(&failed, &running)]);
 
-        let outcome = self::child(store.state(), id).unwrap().outcome();
+        let outcome = children.views[&running.id()].outcome();
         assert!(matches!(outcome, Some(RunOutcome::Failed { .. })));
     }
 
@@ -578,45 +527,40 @@ mod tests {
         child
     }
 
-    /// Reads into `children` a root that lists `sessions`, each with its copy.
-    fn sync(children: &mut Children, sessions: &[&Session]) {
-        let listing = sessions
+    /// Reads into `children` a root that lists the first of each pair, with the second as its copy.
+    fn sync_listed(children: &mut Children, pairs: &[(&Session, &Session)]) {
+        let listing = pairs
             .iter()
-            .map(|session| Subagent {
-                listed: ListedSubagent::of(session).expect("a Subagent"),
+            .map(|(listed, _)| Subagent {
+                listed: ListedSubagent::of(listed).expect("a Subagent"),
                 fetch: Fetch::Idle,
             })
             .collect();
         let mut copies = Copies::default();
-        for session in sessions {
-            copies.put((*session).clone());
+        for (_, copy) in pairs {
+            copies.put((*copy).into());
         }
         children.sync(&Arc::new(listing), &copies);
     }
 
-    fn root_delivering(settled: &[&Session]) -> Session {
-        let mut root = Session::new();
-        for child in settled {
-            miso_core::types::apply_certain_decider(&mut root, |s| s.import_child_result(child));
-        }
-        root
+    /// Reads into `children` a root that lists `sessions`, each with its copy.
+    fn sync(children: &mut Children, sessions: &[&Session]) {
+        let pairs: Vec<_> = sessions
+            .iter()
+            .map(|session| (*session, *session))
+            .collect();
+        sync_listed(children, &pairs);
     }
 
     #[test]
-    fn a_delivered_outcome_does_not_override_a_newer_open_assignment() {
+    fn a_listed_outcome_does_not_override_a_newer_open_assignment() {
         let parent = Session::new();
         let first = child_with_outcome(&parent, "general", completed());
         let second = reopened(&first);
         let mut children = Children::default();
         sync(&mut children, &[&first]);
-        children.record_delivered_results(&root_delivering(&[&first]));
-        assert!(matches!(
-            children.views[&first.id()].outcome(),
-            Some(RunOutcome::Completed { .. })
-        ));
 
-        sync(&mut children, &[&second]);
-        children.record_delivered_results(&root_delivering(&[&first]));
+        sync_listed(&mut children, &[(&first, &second)]);
 
         assert!(
             children.views[&first.id()].outcome().is_none(),
@@ -625,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_assignment_outcome_shows_once_delivered_or_not() {
+    fn the_latest_assignment_outcome_shows_listed_or_not() {
         let parent = Session::new();
         let first = child_with_outcome(&parent, "general", completed());
         let mut second = reopened(&first);
@@ -638,26 +582,18 @@ mod tests {
         .unwrap();
         let mut children = Children::default();
         sync(&mut children, &[&first]);
-        children.record_delivered_results(&root_delivering(&[&first]));
 
-        sync(&mut children, &[&second]);
+        sync_listed(&mut children, &[(&first, &second)]);
+
         assert!(
             matches!(
                 children.views[&first.id()].outcome(),
                 Some(RunOutcome::Failed { .. })
             ),
-            "the newer Assignment's own outcome beats the earlier delivery"
+            "the newer Assignment's own outcome beats the earlier listing"
         );
-
-        let mut both = root_delivering(&[&first]);
-        miso_core::types::apply_certain_decider(&mut both, |s| s.import_child_result(&second));
-        children.record_delivered_results(&both);
-        assert!(matches!(
-            children.views[&first.id()].outcome(),
-            Some(RunOutcome::Failed { .. })
-        ));
         let before = Arc::clone(&children.data);
-        children.record_delivered_results(&both);
+        sync_listed(&mut children, &[(&first, &second)]);
         assert!(
             Arc::ptr_eq(&before, &children.data),
             "an unchanged pass keeps the Arc"
@@ -689,19 +625,15 @@ mod tests {
     }
 
     #[test]
-    fn a_child_that_returns_reads_its_delivered_outcome_again() {
+    fn a_child_that_returns_reads_its_listed_outcome_again() {
         let parent = Session::new();
         let running = child_with_outcome(&parent, "general", None);
-        let mut root = parent.clone();
         let settled = with_outcome(&running, completed());
-        miso_core::types::apply_certain_decider(&mut root, |s| s.import_child_result(&settled));
         let mut children = Children::default();
-        sync(&mut children, &[&running]);
-        children.record_delivered_results(&root);
+        sync_listed(&mut children, &[(&settled, &running)]);
         sync(&mut children, &[]);
 
-        sync(&mut children, &[&running]);
-        children.record_delivered_results(&root);
+        sync_listed(&mut children, &[(&settled, &running)]);
 
         assert!(matches!(
             children.views[&running.id()].outcome(),

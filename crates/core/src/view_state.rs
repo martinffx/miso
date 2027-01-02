@@ -182,6 +182,8 @@ pub enum EntryKey {
     WorkGroup { turn: TurnId, first: ItemId },
     /// A Subagent's error.
     Error,
+    /// The line that stands where turns are not held, before this turn.
+    Gap(TurnId),
 }
 
 impl EntryKey {
@@ -189,15 +191,25 @@ impl EntryKey {
     pub fn turn(self) -> Option<TurnId> {
         match self {
             Self::Turn { turn, .. } | Self::WorkGroup { turn, .. } => Some(turn),
-            Self::Banner | Self::Assignment | Self::Error => None,
+            Self::Banner | Self::Assignment | Self::Error | Self::Gap(_) => None,
         }
     }
+}
+
+/// How the load of the turns missing at one place has got on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EdgeLoad {
+    Loading,
+    /// With the reason. It is tried again on the next scroll.
+    Failed(Arc<str>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// The blank row above the entry.
     Above,
+    /// This many rows above the entry: where turns not held yet belong, which load above it.
+    Before(usize),
     /// A line's number and the characters from where that number starts: lines cut to the width
     /// change length with it, so an offset into the whole entry would slide. Not a byte, because
     /// a running thought's pulse changes the line's bytes but not its characters.

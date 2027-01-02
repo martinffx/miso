@@ -121,7 +121,10 @@ fn agreeing_restarts_a_too_old_daemon_and_opens_the_session() {
             "hello", "hello", "shutdown", "hello", "open", "attach", "turns"
         ]
     );
-    assert_eq!(app.store.select(Session::id), Some(daemon.session.id()));
+    assert_eq!(
+        app.store.select(miso_core::types::Excerpt::id),
+        Some(daemon.session.id())
+    );
 }
 
 #[test]

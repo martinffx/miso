@@ -7,6 +7,7 @@ use crate::turn::{
 use miso_core::identity::Same;
 use miso_core::protocol::Reply;
 use miso_core::types::apply_decider;
+use miso_core::types::{Excerpt, Session};
 
 mod reply_loss;
 
@@ -32,7 +33,7 @@ fn a_cancel_before_any_turn_names_the_nil_turn_and_reports_no_error() {
     let wire = FakeConnection::default();
     let mut rx = ActionReceiver::over(wire.clone());
     let mut store = crate::test_support::detached_over(&wire);
-    let root = store.select(Session::id).unwrap();
+    let root = store.select(Excerpt::id).unwrap();
 
     assert!(store.cancel(None));
 
@@ -520,7 +521,7 @@ fn each_actions_root_reply_lapses_an_interrupted_override_only_if_it_bears_an_ou
             "question",
             false,
             Box::new(|s, _, question| {
-                let session_id = s.select(Session::id).unwrap();
+                let session_id = s.select(Excerpt::id).unwrap();
                 s.reply(QuestionResponse {
                     id: QuestionId {
                         session_id,
@@ -780,7 +781,7 @@ fn a_restoration_not_in_the_first_snapshot_stays_hidden_until_entitled() {
     assert_eq!(shown(&mut store), Some(1));
 }
 
-fn todo_texts(session: &Session) -> Vec<String> {
+fn todo_texts(session: &Excerpt) -> Vec<String> {
     session
         .todos()
         .iter()
@@ -803,7 +804,7 @@ fn select_reads_the_attached_root_and_a_lost_connection_closes_the_store() {
     assert!(store.is_closed());
     let wire = FakeConnection::default();
     assert_eq!(
-        crate::test_support::detached_over(&wire).select(Session::is_root_without_turns),
+        crate::test_support::detached_over(&wire).select(Excerpt::is_root_without_turns),
         Some(true)
     );
 }

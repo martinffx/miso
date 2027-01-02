@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 /// How long an entry is kept after it was last used.
 pub const TTL: Duration = Duration::from_secs(60);
 
+#[derive(Clone)]
 pub struct SessionCache<K, V> {
     /// Each value with when it was last used.
     held: HashMap<K, (V, Instant)>,
@@ -27,6 +28,11 @@ impl<K: Eq + Hash, V> SessionCache<K, V> {
         let (value, used) = self.held.get_mut(key)?;
         *used = now;
         Some(value)
+    }
+
+    /// Whether `key` is held. Asking is not a use.
+    pub fn contains(&self, key: &K) -> bool {
+        self.held.contains_key(key)
     }
 
     pub fn insert(&mut self, key: K, value: V, now: Instant) {

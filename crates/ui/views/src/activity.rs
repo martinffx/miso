@@ -4,7 +4,7 @@ use crate::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::theme;
 use crate::types::UiMsg;
 use chrono::{DateTime, Utc};
-use miso_core::types::{Continuation, Session};
+use miso_core::types::{Continuation, Excerpt};
 use miso_ui_components::ActivityProps;
 use miso_ui_components::Memo;
 use miso_ui_components::projection::truncate_to_display_width;
@@ -148,13 +148,13 @@ fn viewed_activity_props(
 }
 
 /// Whether restarts ended the last turn of `session`, which `own` sums up.
-fn gave_up(session: Option<&Session>, own: &TurnSummary) -> bool {
+fn gave_up(session: Option<&Excerpt>, own: &TurnSummary) -> bool {
     *own == TurnSummary::Interrupted
-        && session.map(Session::continuation) == Some(Continuation::GivenUp)
+        && session.map(Excerpt::continuation) == Some(Continuation::GivenUp)
 }
 
 /// What the Provider Pause holding the call of `session` reads at `now`, if one does.
-pub(crate) fn wait_text(session: Option<&Session>, now: DateTime<Utc>) -> Option<String> {
+pub(crate) fn wait_text(session: Option<&Excerpt>, now: DateTime<Utc>) -> Option<String> {
     session?.live().provider_pause()?.text(now)
 }
 
@@ -163,7 +163,7 @@ pub(crate) fn wait_text(session: Option<&Session>, now: DateTime<Utc>) -> Option
 /// submission; and whether a restart cut the work off with no progress since.
 fn working(
     ui: &Shared<UiStore>,
-    session: Option<&Session>,
+    session: Option<&Excerpt>,
     current: Option<CurrentRun>,
 ) -> Working {
     let (now, verb) = ui.borrow().select(|state| {
@@ -178,7 +178,7 @@ fn working(
         verb,
         progress,
         continued: matches!(
-            session.map(Session::continuation),
+            session.map(Excerpt::continuation),
             Some(Continuation::Allowed { cut_offs: 1.. })
         ),
     }
@@ -346,6 +346,7 @@ mod tests {
 
     use super::*;
     use miso_core::provider::types::{PauseReason, ProviderPause};
+    use miso_core::types::Session;
     use miso_core::types::{
         InterruptCause, LiveChange, RunOutcome, apply_certain_decider, apply_start_assistant_turn,
     };

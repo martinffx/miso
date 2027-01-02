@@ -5,8 +5,7 @@
 
 use miso_core::config::{ModelId, Setting};
 use miso_core::protocol::Action;
-use miso_core::session_log::stored_model;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use serde::{Deserialize, Serialize};
 
 /// The Mode a Client showed, and the Model of a Session with no turns, while they are still to be
@@ -29,7 +28,7 @@ pub struct ShownMode {
 impl ShownSettings {
     /// What is still to be restored, and for the rest what `root` shows. One that already waits
     /// stands, so that a second drop does not take what a reload gave for what was shown.
-    pub fn or_of(mut self, root: &Session) -> Self {
+    pub fn or_of(mut self, root: &Excerpt) -> Self {
         let mode = root.live().mode();
         if self.mode.is_none() && !mode.is_empty() {
             self.mode = Some(ShownMode {
@@ -42,7 +41,7 @@ impl ShownSettings {
         // Picking a Model of another runtime opens another Session, so none is asked for there.
         let native = root.runtime().is_native();
         if self.model.is_none() && opened && native && root.is_root_without_turns() {
-            self.model = stored_model(root).cloned();
+            self.model = root.stored_model().cloned();
         }
         self
     }
@@ -56,10 +55,10 @@ impl ShownSettings {
     }
 
     /// Forgets what `root` shows again.
-    pub fn shown_by(&mut self, root: &Session) {
+    pub fn shown_by(&mut self, root: &Excerpt) {
         self.mode.take_if(|mode| mode.id == root.live().mode());
         self.model
-            .take_if(|model| stored_model(root) == Some(model));
+            .take_if(|model| root.stored_model() == Some(model));
     }
 
     /// The user asks for `action`, which replaces what was to be restored.
@@ -73,7 +72,7 @@ impl ShownSettings {
 
     /// What asks for the Mode again on `root`; one the reload did not lose is forgotten.
     /// `open_subagent`: as for `goes_on_in`.
-    pub fn ask_mode(&mut self, root: &Session, open_subagent: bool) -> Option<Action> {
+    pub fn ask_mode(&mut self, root: &Excerpt, open_subagent: bool) -> Option<Action> {
         self.mode.take_if(|mode| {
             !reload_lost_mode(root, &mode.id, mode.logged.as_deref(), open_subagent)
         });
@@ -82,7 +81,7 @@ impl ShownSettings {
     }
 
     /// `ask_mode`, for the Model.
-    pub fn ask_model(&mut self, root: &Session) -> Option<Action> {
+    pub fn ask_model(&mut self, root: &Excerpt) -> Option<Action> {
         self.model.take_if(|model| !reload_lost_model(root, model));
         self.model.clone().map(Action::SetModel)
     }
@@ -91,7 +90,7 @@ impl ShownSettings {
 /// Whether `root` goes on in the Mode `shown` with nothing asked. The loop that continues cut-off
 /// work has not said so yet when it shows the root: it runs in the Mode logged. `open_subagent`:
 /// whether a Subagent's Assignment is open, which is work to continue too.
-pub fn goes_on_in(root: &Session, shown: &str, open_subagent: bool) -> bool {
+pub fn goes_on_in(root: &Excerpt, shown: &str, open_subagent: bool) -> bool {
     let given = root.live().mode();
     given == shown
         || (given.is_empty()
@@ -102,7 +101,7 @@ pub fn goes_on_in(root: &Session, shown: &str, open_subagent: bool) -> bool {
 /// Whether the Mode a Client showed, `shown`, with `logged` the one the Session had logged then,
 /// is to be asked for again on `root`.
 fn reload_lost_mode(
-    root: &Session,
+    root: &Excerpt,
     shown: &str,
     logged: Option<&str>,
     open_subagent: bool,
@@ -122,8 +121,8 @@ fn reload_lost_mode(
 
 /// Whether the Model a Client showed for a Session with no turns is to be asked for again. Only
 /// over the configured one, which is what a reload gives.
-fn reload_lost_model(root: &Session, shown: &ModelId) -> bool {
-    let given = stored_model(root);
+fn reload_lost_model(root: &Excerpt, shown: &ModelId) -> bool {
+    let given = root.stored_model();
     given != Some(shown)
         && root.runtime().is_native()
         && root.is_root_without_turns()
@@ -138,12 +137,12 @@ mod tests {
     use super::*;
     use miso_core::config::ConfigState;
     use miso_core::types::event::SessionDraft;
-    use miso_core::types::{CallSettings, LiveChange};
+    use miso_core::types::{CallSettings, LiveChange, Session};
     use std::path::Path;
     use std::sync::Arc;
 
     /// A root with no turns on its configured Model, as a reload gives it.
-    fn opened(external: bool) -> Session {
+    fn opened(external: bool) -> Excerpt {
         let config = ConfigState::for_test(Default::default(), Path::new("/unused/miso.toml"));
         let model = config.effective_model();
         let provider = model.provider();
@@ -156,7 +155,7 @@ mod tests {
                 .apply_decider(|root| root.bind_acp(provider, id))
                 .unwrap();
         }
-        draft.session().clone()
+        draft.session().into()
     }
 
     #[test]
@@ -177,7 +176,7 @@ mod tests {
         draft
             .apply_decider(|root| root.mark_submitting_user_turns_done(&ready))
             .unwrap();
-        let root = draft.session().clone();
+        let root: Excerpt = draft.session().into();
         let shown = || ShownSettings {
             mode: Some(ShownMode {
                 id: "code".into(),

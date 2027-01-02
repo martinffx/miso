@@ -6,7 +6,7 @@ use crate::projection::{Content, Fill, LogicalLine, RenderedSession, truncate_to
 use crate::text::{one_line, width as cells};
 use crate::theme::UiTheme;
 use miso_core::turn::{SessionTurns, turns_need_tick_reprojection};
-use miso_core::types::{AgentColor, RunOutcome, Session};
+use miso_core::types::{AgentColor, Excerpt, RunOutcome};
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
@@ -36,7 +36,7 @@ pub(crate) fn last_non_blank_lines(rendered: &RenderedSession, count: usize) -> 
 /// Whether a reasoning item is still running, so the child's lines read the thinking tick.
 /// False otherwise, so a cache keyed on this (rather than the raw tick counter) stays valid
 /// across idle ticks.
-pub fn session_needs_tick_reprojection(session: &Session) -> bool {
+pub fn session_needs_tick_reprojection(session: &Excerpt) -> bool {
     turns_need_tick_reprojection(session.turns())
 }
 
@@ -239,6 +239,7 @@ pub(crate) fn final_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use miso_core::types::Session;
     use miso_core::types::{AssistantTurn, TurnStatus};
     use miso_core::types::{Item, ReasoningItemStatus, Turn};
 

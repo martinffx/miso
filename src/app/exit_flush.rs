@@ -9,22 +9,19 @@ use ratatui::crossterm::style::PrintStyledContent;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 
-/// Writes `transcript` to `out`, then `reason` to `err`, then `summary` to `out`, with a blank
-/// line after a transcript that something follows. The transcript and the summary keep their
-/// styles only when `styled`, for a terminal. A write that fails, as to a closed pipe, loses that
-/// text and nothing else.
+/// Writes `reason` to `err`, then `summary` to `out`, with a blank line ahead of them when a
+/// transcript was `printed` and something follows it. The summary keeps its styles only when
+/// `styled`, for a terminal. A write that fails, as to a closed pipe, loses that text and nothing
+/// else.
 pub(super) fn print(
     out: &mut impl Write,
     err: &mut impl Write,
     styled: bool,
-    transcript: &[Line<'static>],
+    printed: bool,
     reason: Option<String>,
     summary: &[Line<'static>],
 ) {
-    if let Err(error) = write_rows(out, styled, transcript) {
-        tracing::warn!(%error, "failed to print the transcript");
-    }
-    if !transcript.is_empty() && (reason.is_some() || !summary.is_empty()) {
+    if printed && (reason.is_some() || !summary.is_empty()) {
         // A failure here shows again, and is logged, at the summary.
         let _ = writeln!(out);
     }
@@ -37,7 +34,12 @@ pub(super) fn print(
     }
 }
 
-fn write_rows(out: &mut impl Write, styled: bool, rows: &[Line<'static>]) -> io::Result<()> {
+/// Writes `rows`, as of a transcript, with their styles only when `styled`.
+pub(super) fn write_rows(
+    out: &mut impl Write,
+    styled: bool,
+    rows: &[Line<'static>],
+) -> io::Result<()> {
     let mut out = io::BufWriter::new(out);
     for row in rows {
         let mut spans = visible_spans(row, styled);
@@ -102,7 +104,7 @@ mod tests {
 
     fn printed(styled: bool, rows: &[Line<'static>]) -> String {
         let mut out = Vec::new();
-        print(&mut out, &mut Vec::new(), styled, rows, None, &[]);
+        write_rows(&mut out, styled, rows).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -183,7 +185,7 @@ mod tests {
             &mut Closed,
             &mut err,
             true,
-            &[styled_row()],
+            true,
             Some("lost".to_owned()),
             &[Line::from("resume")],
         );
@@ -191,7 +193,7 @@ mod tests {
             &mut Vec::new(),
             &mut Closed,
             false,
-            &[],
+            false,
             Some("lost".to_owned()),
             &[],
         );
@@ -218,11 +220,17 @@ mod tests {
     fn the_transcript_comes_first_then_why_the_ui_ended_then_the_summary() {
         let log = Log::default();
 
+        write_rows(
+            &mut log.clone(),
+            false,
+            &[Line::from("one"), Line::from("two")],
+        )
+        .unwrap();
         print(
             &mut log.clone(),
             &mut log.clone(),
             false,
-            &[Line::from("one"), Line::from("two")],
+            true,
             Some("lost".to_owned()),
             &[Line::from("summary")],
         );
@@ -234,11 +242,12 @@ mod tests {
     fn a_blank_line_sets_the_transcript_apart_only_from_what_follows_it() {
         let shell = |rows: &[Line<'static>], reason: Option<&str>, summary: &[Line<'static>]| {
             let log = Log::default();
+            write_rows(&mut log.clone(), false, rows).unwrap();
             print(
                 &mut log.clone(),
                 &mut log.clone(),
                 false,
-                rows,
+                !rows.is_empty(),
                 reason.map(str::to_owned),
                 summary,
             );
@@ -275,7 +284,7 @@ mod tests {
         );
         let shell = |styled| {
             let mut out = Vec::new();
-            print(&mut out, &mut Vec::new(), styled, &[], None, &summary);
+            print(&mut out, &mut Vec::new(), styled, false, None, &summary);
             String::from_utf8(out).unwrap()
         };
 
