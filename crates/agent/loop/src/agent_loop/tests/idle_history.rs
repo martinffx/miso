@@ -503,8 +503,16 @@ async fn the_last_client_leaving_ends_an_unloaded_root_without_reading_it() {
     assert_eq!(std::fs::read(&log).unwrap(), written);
 }
 
-#[tokio::test]
-async fn a_subagent_parked_on_the_user_drops_its_turns_and_takes_the_approval() {
+/// A root whose Subagent waits on an approval with its turns dropped.
+struct ParkedChild {
+    root: Idle,
+    shell: Arc<HoldTool>,
+    child: uuid::Uuid,
+    calls: mpsc::UnboundedReceiver<Call>,
+    item: ItemId,
+}
+
+async fn unloaded_child_parked_on_approval() -> ParkedChild {
     let shell = Arc::new(HoldTool::new("shell").approval(pending_approval()));
     let (calls_tx, calls) = mpsc::unbounded_channel();
     let (child_tx, mut child_calls) = mpsc::unbounded_channel();
@@ -540,6 +548,24 @@ async fn a_subagent_parked_on_the_user_drops_its_turns_and_takes_the_approval() 
         assert!(started.elapsed() < Duration::from_secs(3), "stays loaded");
         pass_ttl().await;
     }
+    ParkedChild {
+        root,
+        shell,
+        child,
+        calls: child_calls,
+        item,
+    }
+}
+
+#[tokio::test]
+async fn a_subagent_parked_on_the_user_drops_its_turns_and_takes_the_approval() {
+    let ParkedChild {
+        mut root,
+        shell,
+        child,
+        calls: mut child_calls,
+        item,
+    } = unloaded_child_parked_on_approval().await;
 
     root.harness.send_to(
         child,
@@ -554,6 +580,29 @@ async fn a_subagent_parked_on_the_user_drops_its_turns_and_takes_the_approval() 
     assert!(call.prompt.contains("inspect"));
     answer_text(&call, "inspected");
     assert!(root.call().await.prompt.contains("inspected"));
+}
+
+#[tokio::test]
+async fn a_cancel_ends_a_subagent_whose_history_cannot_be_read_back() {
+    let ParkedChild {
+        mut root, child, ..
+    } = unloaded_child_parked_on_approval().await;
+    let latest = root.harness.record(root.harness.id).await;
+    let latest = latest.turns().back().unwrap().id();
+    let log = root.harness.store.child_log_path(root.harness.id, child);
+    let written = std::fs::read(&log).unwrap();
+    std::fs::write(&log, &written[..written.len() / 2]).unwrap();
+
+    let cancelled = root.harness.request(Action::Cancel { turn_id: latest });
+    assert!(matches!(
+        soon(cancelled).await.unwrap(),
+        Reply::Accepted { .. }
+    ));
+
+    // The root goes on, and the damaged log is as it was.
+    root.harness.send(submit("two"));
+    assert!(root.call().await.prompt.contains("two"));
+    assert_eq!(std::fs::read(&log).unwrap(), written[..written.len() / 2]);
 }
 
 /// An external agent that answers each prompt at once, and reports what it was prompted with.

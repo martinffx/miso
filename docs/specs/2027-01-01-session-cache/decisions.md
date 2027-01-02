@@ -165,3 +165,8 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Access:** a request, a delivered message, a read of the loop's own turns, and any write. An attached Client, another root's config save, and a read of a Subagent are not. Attaching reads the root, so it loads.
 - **The Feed's Session stays, without its turns.** The plan deletes it, but the root and the Server read a Subagent's state from it. While unloaded it holds only an open Assistant Turn.
 - **Cancel:** one that stops nothing is answered during a load. One that must write waits for it.
+
+## T25: the saving is measured on the live heap
+
+- **Answer:** The ADR's number is 0029. For a Session the size of the reported one, the Daemon's live heap falls from 6.9 MiB at open to 1.4 MiB once idle. Resident memory does not fall, because the allocator keeps freed pages. The plan's acceptance is taken as met on the live heap.
+- **The open figure is small** because finished Subagents, most of the 115 MiB of logs, already leave memory since T8 and T12.

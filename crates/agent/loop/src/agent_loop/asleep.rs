@@ -193,6 +193,12 @@ fn refuse(held: &mut VecDeque<Command>, error: LogError) -> Loaded {
     let mut loaded = Loaded::No;
     for command in std::mem::take(held) {
         match command {
+            // The coordinator's Cancel of a Subagent names no turn (`cancel_child`). The root waits
+            // for this loop to end.
+            Command::Request {
+                action: Action::Cancel { turn_id },
+                ..
+            } if turn_id.is_nil() => loaded = Loaded::Ending,
             // Sent, not indexed, so that a retry under the same id tries again.
             Command::Request { reply, .. }
             | Command::BuildFresh { reply, .. }
