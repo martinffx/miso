@@ -39,7 +39,7 @@ fn stream_pieces(root: &mut LiveSession, item_id: Uuid, pieces: &str) {
 /// Asks the follow for the last turns, as the Server does with what the loop read just now.
 fn ask_last(follow: &mut Follow, root: &LiveSession, id: Uuid) -> Uuid {
     let request = Uuid::new_v4();
-    let read = Read::Followed(Followed::new(root.feed_handle().follow()));
+    let read = Read::Followed(Followed::new(root.feed_handle().follow().unwrap()));
     let params = TurnsParams {
         session_id: id,
         range: LAST,
@@ -125,9 +125,9 @@ async fn overlapping_requests_for_one_session_lose_and_repeat_nothing() {
     let item = Uuid::new_v4();
 
     stream_pieces(&mut root, item, "a");
-    let first = Read::Followed(Followed::new(root.feed_handle().follow()));
+    let first = Read::Followed(Followed::new(root.feed_handle().follow().unwrap()));
     stream_pieces(&mut root, item, "b");
-    let second = Read::Followed(Followed::new(root.feed_handle().follow()));
+    let second = Read::Followed(Followed::new(root.feed_handle().follow().unwrap()));
     stream_pieces(&mut root, item, "c");
     // Answered in the order the loop read them, before the follow has sent anything.
     for read in [first, second] {

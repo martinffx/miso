@@ -1,6 +1,7 @@
 //! What a Client reads of a Session of which it holds a Window: the Session's state and the turns
 //! held. It is not a Session and cannot be made into one, so what needs all the turns cannot take
-//! it. A whole Session reads as a Window that misses nothing.
+//! it. A whole Session reads as a Window that misses nothing. The Daemon reads a Session's state
+//! the same way while its history is unloaded.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -8,9 +9,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
-    CallSettings, Continuation, DelegationMetadata, ItemId, LiveState, McpRules, PlanReview,
-    Restorations, Session, SessionKind, SessionRuntime, SessionUsage, ShellRules, Todos, ToolItem,
-    Turn, TurnId, Turns,
+    ActivePlan, CallSettings, Continuation, DelegationMetadata, ItemId, LiveState, McpRules,
+    PlanReview, Restorations, Session, SessionKind, SessionRuntime, SessionUsage, ShellRules,
+    Todos, ToolItem, Turn, TurnId, Turns,
 };
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -113,10 +114,13 @@ impl Excerpt {
 
     /// Whether the Session has turns before the first one held.
     pub fn missing_before(&self) -> bool {
-        self.held
+        // With no turn held, the nil id (which no turn has) says there are turns.
+        let first = self
+            .held
             .turns()
             .front()
-            .is_some_and(|turn| self.gap_before(turn.id()))
+            .map_or_else(TurnId::nil, |t| t.id());
+        self.gap_before(first)
     }
 
     /// Whether the Session has turns that are not held just before held turn `turn`.
@@ -150,6 +154,10 @@ impl Excerpt {
 
     pub fn open_assignment_usage(&self) -> Option<SessionUsage> {
         self.held.open_assignment_usage()
+    }
+
+    pub fn active_plan(&self) -> Option<&ActivePlan> {
+        self.held.active_plan()
     }
 
     pub fn todos(&self) -> &Todos {

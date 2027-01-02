@@ -256,7 +256,7 @@ impl<P: Provider + Send + Sync + 'static> Root<P> {
             )?;
             match self.driver {
                 SessionDriver::Native(provider) => {
-                    crate::agent_loop::run_agent_loop(config.bind(provider))
+                    crate::agent_loop::run_loop(config.bind(provider))
                         .await
                         .map(|_| ())
                 }

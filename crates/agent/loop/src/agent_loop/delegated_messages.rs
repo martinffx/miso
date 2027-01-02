@@ -78,6 +78,10 @@ pub(super) struct Sending {
 }
 
 impl Sending {
+    pub(super) fn is_empty(&self) -> bool {
+        self.parked.is_empty()
+    }
+
     /// Stops handing messages to the coordinator: what is still flushing is refused.
     pub(super) fn shut(&self) {
         self.gate.set(GateState::Shut);
@@ -204,7 +208,7 @@ impl Sending {
             outcome,
             ..
         } = event
-            && *delegating_session_id == live.session().id()
+            && *delegating_session_id == live.id()
         {
             self.settle(live, *message_id, outcome);
         }

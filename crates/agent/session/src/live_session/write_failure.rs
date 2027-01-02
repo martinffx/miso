@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 impl LiveSession {
     pub fn report_write_failure(&mut self, error: &LogError) {
-        tracing::warn!(%error, session = %self.session.id(), "failed to write the session log");
+        tracing::warn!(%error, session = %self.history.state().id(), "failed to write the session log");
         self.publish_write_failure();
     }
 
@@ -22,7 +22,7 @@ impl LiveSession {
         if self.log().is_none() || generation != self.log_generation {
             return;
         }
-        tracing::warn!(generation, message, session = %self.session.id(), "the session log failed in the background");
+        tracing::warn!(generation, message, session = %self.history.state().id(), "the session log failed in the background");
         self.publish_write_failure();
     }
 

@@ -15,7 +15,7 @@ use miso_core::providers::SharedProviders;
 use miso_core::types::event::{Rejection, SessionDraft};
 use miso_core::types::{LiveChange, RunOutcome, Session, SessionRuntime};
 use miso_session::ChildFeeds;
-use miso_session::LiveSession;
+use miso_session::{LiveSession, Start};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -444,7 +444,11 @@ where
         .map(|child| child.into_auto_approval(Arc::clone(&wiring.providers)));
     // Subscribed before the loop runs, so that no change is missed.
     let feed = live.feed_handle();
-    let mut updates = feed.attach(None).await.ok();
+    let mut updates = feed.attach(None).await.ok().map(|mut attached| {
+        // Only the updates are used, so the start's copy of the Session is not kept.
+        attached.start = Start::Events(Vec::new());
+        attached
+    });
     let mut holds = true;
     // Boxed and typed, which keeps the compiler's `Send` proof of the coordinator's tasks within
     // its recursion limit.

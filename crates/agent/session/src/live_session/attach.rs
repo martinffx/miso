@@ -9,7 +9,7 @@ use miso_core::identity::Same;
 use miso_core::provider::types::ProviderPause;
 pub(crate) use miso_core::session_log::SessionUpdate;
 use miso_core::types::event::{DraftDelta, DraftUpdate};
-use miso_core::types::{ContextBreakdown, Session};
+use miso_core::types::{ContextBreakdown, Continuation, Session};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -108,7 +108,10 @@ struct FeedState {
     /// The seq of the last line handed to the log; 0 with no log.
     seq: Seq,
     /// The Session as of that line: while a request holds commits, the Session before them.
+    /// While the history is dropped, the state and the turns from an open Assistant Turn on.
     session: Session,
+    /// Set while the history is dropped: `Session::has_own_work_to_wake` of the whole Session.
+    dropped_wakes: Option<bool>,
     /// The open log, if there is one.
     path: Option<PathBuf>,
 }
@@ -137,6 +140,7 @@ impl FeedHandle {
                 followers,
                 seq: log.map_or(0, |log| log.next_seq() - 1),
                 session: session.clone(),
+                dropped_wakes: None,
                 path: log.map(|log| log.path().to_path_buf()),
             })),
             flusher,
@@ -156,7 +160,9 @@ impl FeedHandle {
         self.children.clone()
     }
 
-    /// The Session as of the last written line.
+    /// The Session as of the last written line. While its history is dropped it holds no turns
+    /// but those from an open Assistant Turn on, which is enough for its state, for what runs
+    /// (`is_executing`, `is_running_command`, `holds_root_open`) and for its open prompts.
     pub fn session(&self) -> Session {
         lock(&self.state).session.clone()
     }
@@ -167,8 +173,18 @@ impl FeedHandle {
     /// Session as of the last written line, under the feed's lock, and sends no command.
     pub fn has_work_to_wake(&self) -> bool {
         let children = self.children.sessions();
-        self.session()
-            .has_work_to_wake(children.iter().map(|child| &child.session))
+        let children = children.iter().map(|child| &child.session);
+        let (session, dropped_wakes) = {
+            let state = lock(&self.state);
+            (state.session.clone(), state.dropped_wakes)
+        };
+        match dropped_wakes {
+            None => session.has_work_to_wake(children),
+            Some(own) => {
+                session.continuation() != Continuation::Stopped
+                    && (own || session.has_subagent_work_to_wake(children))
+            }
+        }
     }
 
     /// Whether this Subagent's feed keeps its root open (`Session::holds_root_open`).
@@ -177,13 +193,15 @@ impl FeedHandle {
     }
 
     /// A client started on a snapshot: the subscription and the Session are taken in one step,
-    /// so each update is either in the Session or is still to come.
-    pub fn follow(&self) -> Attachment {
-        self.subscribe().0
+    /// so each update is either in the Session or is still to come. `None` while the history is
+    /// dropped: the loop that owns it loads it first.
+    pub fn follow(&self) -> Option<Attachment> {
+        let (attachment, _, dropped) = self.subscribe();
+        (!dropped).then_some(attachment)
     }
 
     /// `follow`, with the path of the open log.
-    fn subscribe(&self) -> (Attachment, Option<PathBuf>) {
+    fn subscribe(&self) -> (Attachment, Option<PathBuf>, bool) {
         let state = lock(&self.state);
         let (updates, position) = state.followers.subscribe();
         let attachment = Attachment {
@@ -204,18 +222,24 @@ impl FeedHandle {
             position,
             seen: state.seq,
         };
-        (attachment, state.path.clone())
+        (
+            attachment,
+            state.path.clone(),
+            state.dropped_wakes.is_some(),
+        )
     }
 
     /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
     /// last written seq (a client of an older log), else the lines after `since`, read off the
     /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
     pub async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
-        let (mut attachment, path) = self.subscribe();
+        let (mut attachment, path, dropped) = self.subscribe();
         if let Some(since) = since.filter(|since| *since <= attachment.seen) {
             let lines = self.lines_after(since, attachment.seen, path).await?;
             attachment.seen = lines.last().map_or(since, |line| line.seq);
             attachment.start = Start::Events(lines);
+        } else if dropped {
+            return Err(LogError::Unloaded);
         }
         Ok(attachment)
     }
@@ -329,7 +353,7 @@ impl LiveSession {
     }
 
     /// The seq of the last line handed to the log; 0 with no log.
-    fn written_seq(&self) -> Seq {
+    pub fn written_seq(&self) -> Seq {
         self.log().map_or(0, |log| log.next_seq() - 1)
     }
 
@@ -342,7 +366,7 @@ impl LiveSession {
             .and_then(|open| open.before.as_ref())
         {
             Some(before) => before,
-            None => &self.session,
+            None => self.history.state(),
         }
     }
 
@@ -350,8 +374,11 @@ impl LiveSession {
     fn sync_state(&self, state: &mut FeedState) {
         state.seq = self.written_seq();
         let session = self.written_session();
-        if !state.session.same(session) {
+        let dropped_wakes = self.history.dropped_wakes();
+        if state.dropped_wakes.is_some() != dropped_wakes.is_some() || !state.session.same(session)
+        {
             state.session = session.clone();
+            state.dropped_wakes = dropped_wakes;
         }
         let path = self.log().map(SessionLog::path);
         if state.path.as_deref() != path {

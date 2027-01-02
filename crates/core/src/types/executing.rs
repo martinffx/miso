@@ -3,6 +3,23 @@ use super::{
 };
 
 impl Session {
+    /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
+    /// (Ready, or a Recorded User Shell Call) or child result with no turn open, or a continuation
+    /// ready. A Recorded turn starts a call only when the loop's start latch was opened for it,
+    /// which a User Shell Call that ran to its end does; a restart reads Ready turns only. An
+    /// Approved Plan that did not reach the model is Recorded and never counts: it rides along
+    /// with a Ready turn.
+    pub fn can_start_provider_call(&self) -> bool {
+        self.has_fresh_child_assignment()
+            || ((self.has_ready_user_turn()
+                || self.has_recorded_shell_call()
+                || self.has_submitting_user_turn()
+                || self.has_pending_child_results()
+                || self.has_submitting_child_results())
+                && !self.has_active_assistant_turn())
+            || self.has_assistant_continuation_ready()
+    }
+
     /// Whether this Session has work in progress that should not be cut off, which is what holds
     /// a root live with no Client attached. The root's loop evaluates it together with its own
     /// state (the start latch, the queued commands). Counted:

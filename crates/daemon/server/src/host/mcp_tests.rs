@@ -66,7 +66,7 @@ done
 "#;
 
 /// A server `fake`, with every tool of it allowed by a `[permissions] mcp` rule.
-const FAKE_ALLOWED: McpSetup = McpSetup {
+pub(super) const FAKE_ALLOWED: McpSetup = McpSetup {
     toml: r#"
 [mcp.servers.fake]
 command = "/bin/sh"

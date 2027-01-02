@@ -114,6 +114,8 @@ pub struct LoopHarness {
     /// takes `&self`.
     follower: std::sync::Mutex<Follower>,
     flush: FlushHandle,
+    /// How often the loop's idle checks have read the turns.
+    pub(super) turn_reads: Arc<std::sync::atomic::AtomicU64>,
     /// Follows the loop's Live Session without a command to the loop.
     pub(super) feed: miso_session::FeedHandle,
     commands: Option<mpsc::UnboundedSender<Command>>,
@@ -143,6 +145,8 @@ pub(super) struct RootOptions {
     pub(super) max_children: Option<usize>,
     /// No provider can be built for a Subagent.
     pub(super) no_child_provider: bool,
+    /// The config owner the root follows (default: one of its own).
+    pub(super) config: Option<crate::config_owner::ConfigFollow>,
 }
 
 impl LoopHarness {
@@ -614,6 +618,7 @@ impl LoopHarness {
             runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         }
         let flush = runtime.flush_handle();
+        let turn_reads = runtime.turn_reads();
         let feed = runtime.feed_handle();
         let root = runtime.session().id();
         let child_shell_rules = rules
@@ -676,14 +681,16 @@ impl LoopHarness {
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
         // Like a Host, which follows the one config owner its roots share.
-        let config = runtime.session().live().config().map(|state| {
-            crate::config_owner::ConfigOwner::new(
-                (**state).clone(),
-                miso_core::config::ProviderTable::built_in(),
-                miso_core::config::ModelNames::default(),
-            )
-            .follow()
-        });
+        let config = options
+            .config
+            .or(runtime.session().live().config().map(|state| {
+                crate::config_owner::ConfigOwner::new(
+                    (**state).clone(),
+                    miso_core::config::ProviderTable::built_in(),
+                    miso_core::config::ModelNames::default(),
+                )
+                .follow()
+            }));
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             settings,
             limits: options.limits,
@@ -709,6 +716,7 @@ impl LoopHarness {
             id: root,
             follower: std::sync::Mutex::new(Follower::attach(feed.clone())),
             flush,
+            turn_reads,
             feed,
             commands: Some(commands),
             run,
@@ -761,6 +769,7 @@ impl LoopHarness {
         let id = session.id();
         let runtime = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
+        let turn_reads = runtime.turn_reads();
         let feed = runtime.feed_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
@@ -788,6 +797,7 @@ impl LoopHarness {
             id,
             follower: std::sync::Mutex::new(Follower::attach(feed.clone())),
             flush,
+            turn_reads,
             feed,
             commands: Some(commands),
             run,
@@ -912,6 +922,11 @@ impl LoopHarness {
             .or_else(|_| self.store.read_child(self.root, id))
             .expect("session record")
             .session
+    }
+
+    /// Where the loop's Session Log is.
+    pub(super) fn log_path(&self) -> std::path::PathBuf {
+        self.store.session_path(self.root).with_extension("jsonl")
     }
 
     /// Drops the harness's command sender, so the loop sees the command channel close.

@@ -3,7 +3,8 @@
 use super::tests::submit;
 use super::*;
 use crate::test_support::{
-    Fixture, Gate, Script, answered, child_running, eventually, instant, snapshot, until_session,
+    Fixture, Gate, Script, answered, child_running, eventually, instant, snapshot, unload,
+    until_session,
 };
 use miso_core::protocol::Reply;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,6 +88,22 @@ async fn a_root_parked_on_an_approval_is_not_counted() {
         0,
         "a root waiting for the user has nothing to carry on"
     );
+
+    drop(root);
+    f.settle().await;
+}
+
+/// `miso restart` counts a root that has dropped its history as it counts it loaded.
+#[tokio::test]
+async fn an_unloaded_root_parked_on_an_approval_is_not_counted() {
+    let f = Fixture::new(Script::ShellCall).await;
+    let root = f.open_root(OpenStart::New).await;
+    submit(&root, "run it").await;
+    until_session(&root, |session| !session.awaiting_approvals().is_empty()).await;
+
+    unload(&root).await;
+
+    assert_eq!(unfinished(&f), 0);
 
     drop(root);
     f.settle().await;

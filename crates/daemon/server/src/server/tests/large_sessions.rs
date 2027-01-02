@@ -233,7 +233,15 @@ async fn lagged_recovery_over_the_limit_attaches_again_once_and_loses_no_update(
 
     let probe = f.probe(id).await;
     driver.submit(id, "flood again").await;
-    until_session(&probe, |session| session.turns().len() >= 4).await;
+    // To the end of the turn, so that the follower cannot fall behind again once it attaches.
+    until_session(&probe, |session| {
+        session.turns().len() >= 4
+            && session.turns().back().is_some_and(|turn| {
+                turn.as_assistant()
+                    .is_some_and(|turn| turn.status() == miso_core::types::TurnStatus::Finalized)
+            })
+    })
+    .await;
     drop(probe);
 
     // The follower fell behind: it is told once, and attaches again.

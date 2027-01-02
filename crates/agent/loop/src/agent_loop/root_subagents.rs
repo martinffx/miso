@@ -113,6 +113,11 @@ impl RootSubagents {
         self.owner.update(update).await
     }
 
+    /// Whether a message of the user's to a Subagent is still unanswered.
+    pub(super) fn is_sending(&self) -> bool {
+        !self.sending.is_empty()
+    }
+
     /// Makes the next refresh rebuild the child Launch Context even if no generation input moved.
     pub(super) fn invalidate_launch(&mut self) {
         self.last_launch_generation = None;
@@ -147,24 +152,26 @@ impl RootSubagents {
     }
     /// Answers with Subagent `id`: a running one's loop takes the request, and one with no loop
     /// is answered from its log.
-    async fn read(&mut self, live: &LiveSession, id: uuid::Uuid, reply: ReadReply) {
+    pub(super) async fn read(&mut self, live: &LiveSession, id: uuid::Uuid, reply: ReadReply) {
         let children = live.feed_handle().children();
         if let Some(feed) = children.get(id) {
             // A loop that no longer reads, or is not ready to, leaves it to its feed.
-            if !self.owner.read(id, reply.clone()).await {
-                let _ = reply.send(Ok(Read::Followed(Followed::new(feed.follow()))));
+            if !self.owner.read(id, reply.clone()).await
+                && let Some(attachment) = feed.follow()
+            {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(attachment))));
             }
             return;
         }
-        let (store, root) = (live.store().clone(), live.session().id());
+        let (store, root) = (live.store().clone(), live.id());
         self.history.read(&children, id, reply, move || {
             let (seq, stored) = store.read_child_with_seq(root, id)?;
             Ok((seq, stored.session))
         });
     }
     /// Answers with the lines of finished Subagent `id`'s log, read off the runtime's threads.
-    fn lines(&self, live: &LiveSession, id: uuid::Uuid, reply: LinesReply) {
-        let path = live.store().child_log_path(live.session().id(), id);
+    pub(super) fn lines(&self, live: &LiveSession, id: uuid::Uuid, reply: LinesReply) {
+        let path = live.store().child_log_path(live.id(), id);
         tokio::task::spawn_blocking(move || {
             let _ = reply.send(read_log(&path).map_err(Into::into));
         });
@@ -327,7 +334,7 @@ fn finished_child(event: &ChildEvent, live: &LiveSession) -> Option<(uuid::Uuid,
             delegating_session_id,
             child_session_id,
             result,
-        } if *delegating_session_id == live.session().id() => Some((
+        } if *delegating_session_id == live.id() => Some((
             *child_session_id,
             result
                 .as_ref()
@@ -415,10 +422,8 @@ pub(super) async fn route_command(
         | Command::StartPlan { .. }
         | Command::PlanReviews(_) => return None,
         Command::Read { session_id, reply } => {
-            if session_id == live.session().id() {
-                let _ = reply.send(Ok(Read::Followed(Followed::new(
-                    live.feed_handle().follow(),
-                ))));
+            if session_id == live.id() {
+                follow_own(live, reply);
             } else if let Some(children) = subagents {
                 children.read(live, session_id, reply).await;
             }
@@ -512,6 +517,15 @@ fn not_waiting(is_decision: bool, is_cancel: bool) -> Rejection {
     }
 }
 
+/// Answers a read of the loop's own Session. With the history dropped, as a loop that ends asleep
+/// has it, the request is dropped unanswered.
+fn follow_own(live: &LiveSession, reply: ReadReply) {
+    if let Some(attachment) = live.feed_handle().follow() {
+        // Whoever asked may have gone.
+        let _ = reply.send(Ok(Read::Followed(Followed::new(attachment))));
+    }
+}
+
 /// Answers a command drained at the loop's end. A request a Subagent already settled gets the
 /// Subagent's reply again: main's own index does not have it. Any other goes to `answer_drained`,
 /// and so does user input to a Subagent, which main's own index answers.
@@ -528,7 +542,7 @@ pub(super) async fn answer_drained_command(
             reply,
             action,
         } = &command
-        && *session_id != live.session().id()
+        && *session_id != live.id()
         && UserInput::of(action).is_none()
         && let Ok(Some(settled)) = children.owner.settled_reply(*session_id, *request_id).await
     {
@@ -570,10 +584,8 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
         | Command::Reload(_) => return,
         // One passed to a Subagent's loop as it ended: its Live Session still holds it.
         Command::Read { session_id, reply } => {
-            if session_id == live.session().id() {
-                let _ = reply.send(Ok(Read::Followed(Followed::new(
-                    live.feed_handle().follow(),
-                ))));
+            if session_id == live.id() {
+                follow_own(live, reply);
             }
             return;
         }
@@ -661,7 +673,7 @@ pub(super) fn forward_child_event(
             delegating_session_id,
             session,
         } => {
-            if delegating_session_id == live.session().id()
+            if delegating_session_id == live.id()
                 && let Some(delegation) = session.delegation().cloned()
             {
                 live.change(|draft| {
@@ -685,7 +697,7 @@ pub(super) fn forward_child_event(
             rules: added,
         } => {
             // Rules from a child of a Session the root has left are not stored in the new one.
-            if delegating_session_id == live.session().id() {
+            if delegating_session_id == live.id() {
                 match added {
                     RememberedRules::Shell(added) => {
                         apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
@@ -702,7 +714,7 @@ pub(super) fn forward_child_event(
             child_session_id,
             result,
         } => {
-            if delegating_session_id != live.session().id() {
+            if delegating_session_id != live.id() {
                 return false;
             }
             match result {

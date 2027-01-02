@@ -4,6 +4,7 @@ use miso_core::projection::prompt_projection_with_limits;
 use miso_core::protocol::{Action, AgentError, Outcome};
 pub(crate) mod acp;
 mod active_choice;
+mod asleep;
 mod assistant_turns;
 mod child_progress;
 mod child_run;
@@ -26,6 +27,7 @@ mod rule_watch;
 mod submission;
 mod tool_call_assembly;
 mod user_shell;
+mod wire;
 mod work;
 use crate::config_owner::ConfigFollow;
 use crate::subagents::{
@@ -73,6 +75,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use submission::{handle_submission, prepare_activated_session};
 use tokio::sync::{mpsc, watch};
+#[cfg(any(test, feature = "test-support"))]
+pub use wire::agent_task_with_subagents;
+pub(crate) use wire::wire_root;
 use work::{StopPoint, TurnActivity, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
@@ -188,97 +193,6 @@ impl<P> LoopConfig<P, ()> {
     }
 }
 
-/// A native Main over the same wiring as an ACP Main.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
-    config: LoopConfig<P>,
-    providers: SharedProviders<P>,
-    catalog: Arc<AgentCatalog>,
-    max_children: usize,
-    shell_permissions: ShellPermissions,
-    rule_writer: SessionRuleWriter,
-) -> Result<(), AgentError> {
-    run_agent_loop(wire_root(
-        config,
-        providers,
-        catalog,
-        max_children,
-        shell_permissions,
-        rule_writer,
-    )?)
-    .await
-    .map(|_| ())
-}
-
-/// Both Main drivers own the same Coordinator and Execution Gate.
-pub(crate) fn wire_root<P: Provider + Send + Sync + 'static, D>(
-    config: LoopConfig<P, D>,
-    providers: SharedProviders<P>,
-    catalog: Arc<AgentCatalog>,
-    max_children: usize,
-    shell_permissions: ShellPermissions,
-    rule_writer: SessionRuleWriter,
-) -> Result<LoopConfig<P, D>, AgentError> {
-    let admission = miso_tools::SharedAdmission::new(config.limits.concurrent_tools);
-    let child_shell_rules = shell_permissions.clone();
-    let store = config.live.store().clone();
-    let child_feeds = config.live.feed_handle().children();
-    let child_admission = admission.clone();
-    let child_providers = Arc::clone(&providers);
-    let child_models = config.wiring.models.clone();
-    let child_env = config.wiring.env.clone();
-    // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
-    let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
-        Some(follow) => {
-            let (auto, toggle) =
-                AutoApproval::from_providers(Arc::clone(&providers), &follow.owner());
-            (Some(auto), Some(toggle))
-        }
-        None => (None, None),
-    };
-    let child_auto_approval = auto_approval.as_ref().map(AutoApproval::for_children);
-    let coordinator = SubagentCoordinator::new(
-        CoordinatorConfig {
-            delegating_session_id: config.live.session().id(),
-            env: child_env,
-            store,
-            catalog: catalog.clone(),
-            limits: config.limits.clone(),
-            admission: child_admission,
-            max_concurrent: max_children,
-            shell_rules: child_shell_rules,
-            models: child_models,
-            auto_approval: child_auto_approval,
-        },
-        child_providers,
-        child_feeds,
-    );
-    let subagents = RootSubagents::new(coordinator);
-    let mut registry = (*config.registry).clone();
-    registry
-        .register_all(delegation_tools(&catalog, subagents.binding()))
-        .map_err(|error| AgentError::Config(error.to_string()))?;
-    Ok(LoopConfig {
-        registry: Arc::new(registry),
-        wiring: LoopWiring {
-            admission: Some(admission),
-            catalog: Some(catalog),
-            subagents: Some(subagents),
-            rules: LoopRules::Root {
-                reader: shell_permissions,
-                writer: rule_writer,
-            },
-            provider_switch: Some(providers),
-            handoff: None,
-            auto_approval,
-            auto_approval_toggle,
-            ..config.wiring
-        },
-        // The root builds its own wiring above, keeping the caller's config and close.
-        ..config
-    })
-}
-
 /// Which side of a delegation a running loop is playing, built once at loop
 /// entry from `session.kind()` (see `SessionKind`) instead of re-derived from
 /// `session.delegation().is_some()`/`.is_none()` at every call site: treating
@@ -362,14 +276,25 @@ struct LoopState<P> {
     held_commands: VecDeque<Command>,
 }
 
+/// `run_loop` for a caller that wants the Session it ended with.
+pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
+    config: LoopConfig<P>,
+) -> Result<Session, AgentError> {
+    run_loop(config)
+        .await?
+        .ok_or_else(|| AgentError::Other("the loop ended with its history dropped".into()))
+}
+
 /// The agent loop: a long-lived async task that owns one session.
 ///
 /// Spawned once when the session starts. It owns the session as a stack local and runs until
 /// the command channel closes, using `tokio::select!` to process commands and stream events
 /// concurrently, so cancellation can be handled mid-stream.
-pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
+///
+/// `None` for one that ended asleep (`asleep`), which did not read its history back.
+pub(crate) async fn run_loop<P: Provider + Send + Sync + 'static>(
     config: LoopConfig<P>,
-) -> Result<Session, AgentError> {
+) -> Result<Option<Session>, AgentError> {
     let LoopConfig {
         commands: mut command_rx,
         provider,
@@ -494,13 +419,18 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     }
 
     let result = drive_loop(&mut role, &mut live, &mut state, &mut command_rx).await;
+    // A loop that ended asleep has written nothing and has nothing under way.
+    let asleep = matches!(result, Ok(Exit::Asleep));
+    let result = result.map(drop);
     // Every exit (command channel closed, Shutdown, a root closing, an error) returns here. The
     // provider is told the Session ended only once nothing of its calls is left: a stream, a
     // startup, reviews.
     state.call.stop();
-    publish_pause(&mut live, None);
+    if !asleep {
+        publish_pause(&mut live, None);
+    }
     state.reviews.stop().await;
-    state.choice.end_session(live.session().id());
+    state.choice.end_session(live.id());
     // Settle the request the loop was serving when it stopped, so its id is answered rather than
     // left hanging (a Cancel during teardown included).
     live.finish_request();
@@ -526,13 +456,19 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
 
     // Both cleanup steps must run even if one fails, and neither may replace `result`:
     // the loop's own outcome is what the caller (and delegated-settlement below) needs.
-    let drain_result = drain_children(
-        role.root_subagents_mut(),
-        &mut live,
-        &rules,
-        ChildEnd::Close,
-    )
-    .await;
+    // Asleep, no result is taken in: the next open of the root reads them from the logs.
+    let drain_result = match asleep {
+        true => Ok(()),
+        false => {
+            drain_children(
+                role.root_subagents_mut(),
+                &mut live,
+                &rules,
+                ChildEnd::Close,
+            )
+            .await
+        }
+    };
     let shutdown_result = match &mut role {
         LoopRole::Root(subagents) => match subagents.take() {
             Some(children) => children.shutdown().await,
@@ -543,10 +479,12 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     let cleanup = drain_result.and(shutdown_result);
 
     let finished = match &role {
-        LoopRole::Child(child_run) => child_run.finish(&mut live, &mut state.work, &result).await,
-        LoopRole::Root(_) => result.and(cleanup),
+        LoopRole::Child(child_run) if !asleep => {
+            child_run.finish(&mut live, &mut state.work, &result).await
+        }
+        LoopRole::Child(_) | LoopRole::Root(_) => result.and(cleanup),
     };
-    let session = finished.map(|()| live.session().clone());
+    let session = finished.map(|()| (!asleep).then(|| live.session().clone()));
     let saved = live.close().await;
     // A root's registry hears how the Session closed before the task ends, so it can report a
     // failed final save when asked to stop.
@@ -564,7 +502,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     live: &mut LiveSession,
     state: &mut LoopState<P>,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
-) -> Result<(), AgentError> {
+) -> Result<Exit, AgentError> {
     prepare_activated_session(
         role,
         &state.env,
@@ -585,7 +523,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         })
     });
 
-    let mut last_review_session: Option<Session> = None;
+    let mut reviewed: Option<review_outcomes::Reviewed> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());
     let mut watched_epoch = state.reload_epoch;
     let mut toggle_watch = review_outcomes::ToggleWatch::new(
@@ -595,10 +533,13 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     // The writer's background failure, once. A batch is acknowledged on enqueue, so a failure
     // after that has no commit to observe it: the watcher wakes the loop to report it.
     let mut write_failures = live.failure_watcher();
+    let mut rest = asleep::Rest::default();
     loop {
         if state.reload_epoch != watched_epoch {
             watched_epoch = state.reload_epoch;
             rule_watch = RuleWatch::new(state.env.rules.reader());
+            // The reloaded rules are checked against the calls that wait.
+            reviewed = None;
         }
         let env = state.env.clone();
         live.finish_request();
@@ -632,18 +573,18 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 &state.call,
                 state.auto_approval.as_ref(),
                 &mut state.reviews,
-                &mut last_review_session,
+                &mut reviewed,
             );
             let may_start = state.call.stage() == CallStage::Idle
-                && state.work.may_start(live.session())
-                && !live.session().is_in_flight();
+                && state.work.may_start(live)
+                && !live.is_in_flight();
             // A call that begins a turn; any other one continues the open turn.
-            let fresh_call = may_start && !live.session().has_active_assistant_turn();
+            let fresh_call = may_start && !live.has_active_assistant_turn();
             // Before the launch refresh and the next call, so both read the new tools. A fresh call
             // can be due while the scheduler still holds a denied call or another prompt's file
             // reads. Neither uses a server, so its servers change first all the same.
             if (fresh_call
-                || TurnActivity::of(live.session(), &state.work, &state.call) == TurnActivity::Idle)
+                || TurnActivity::of(live, &state.work, &state.call) == TurnActivity::Idle)
                 && let Some(mcp) = state.mcp.settle()
             {
                 mcp_servers::publish(live, mcp);
@@ -662,7 +603,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             if let LoopRole::Child(run) = &*role
                 && state.call.stage() != CallStage::Streaming
                 && state.work.is_idle()
-                && !live.session().has_active_assistant_turn()
+                && !live.has_active_assistant_turn()
                 && (run.failed() || !state.work.start_latched())
             {
                 break;
@@ -678,7 +619,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 && !held
                 && close.ready(
                     live,
-                    state.call.stage() == CallStage::Idle && !live.session().is_executing(),
+                    state.call.stage() == CallStage::Idle && !live.is_executing(),
                     command_rx,
                 )
             {
@@ -689,6 +630,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
 
         let stage = state.call.stage();
+        rest.note(
+            asleep::is_idle(role, live, state, command_rx),
+            asleep::mark(live),
+        );
         let seats = RootClose::seats_changed(&mut state.close);
         let next = tokio::select! {
             biased;
@@ -701,7 +646,12 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Next::Continue
             }
-            cmd = history::next_command(&mut state.held_commands, command_rx) => match cmd {
+            cmd = history::next_command(&mut state.held_commands, command_rx) => match cmd
+                .inspect(|command| {
+                    if asleep::is_access(command, live.id()) {
+                        rest.touch();
+                    }
+                }) {
                 Some(Command::PlanReviews(seat)) => {
                     state.choice.attach_terminal(seat);
                     Next::Continue
@@ -763,7 +713,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         live,
                         state.auto_approval.as_ref(),
                         &mut state.reviews,
-                        &mut last_review_session,
+                        &mut reviewed,
                         env.rules.as_ref(),
                     );
                 }
@@ -803,6 +753,21 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             // The top of the loop takes it in once no turn is running.
             () = state.mcp.connect_ended() => Next::Continue,
             () = seats => Next::Continue,
+            // Last, so that everything ready goes first.
+            () = rest.over() => {
+                asleep::sleep(
+                    &mut rest,
+                    role,
+                    live,
+                    state,
+                    command_rx,
+                    &mut write_failures,
+                    &mut rule_watch,
+                    &mut toggle_watch,
+                    &mut reviewed,
+                )
+                .await?
+            }
         };
         let mut next = next;
         loop {
@@ -811,9 +776,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Next::Shutdown => {
                     state.call.stop();
                     state.work.stop(live, StopPoint::Shutdown).await?;
-                    return Ok(());
+                    return Ok(Exit::Done);
                 }
-                Next::Leave => return Ok(()),
+                Next::Leave => return Ok(Exit::Done),
+                Next::Asleep => return Ok(Exit::Asleep),
             }
             // A `/reload` that arrived while a provider switch resolved was held rather than
             // dropped; run each one through the normal reload path, in arrival order.
@@ -825,7 +791,14 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
     }
 
-    Ok(())
+    Ok(Exit::Done)
+}
+
+/// How `drive_loop` ended.
+enum Exit {
+    Done,
+    /// With the history dropped: nothing may read the turns from here on.
+    Asleep,
 }
 
 /// Asks the provider for the next stream: selects the turns and child results the call will
@@ -940,6 +913,8 @@ enum Next {
     Shutdown,
     /// A Subagent's loop ends with its turn and Assignment left as they are.
     Leave,
+    /// The loop ends while its history is dropped.
+    Asleep,
 }
 
 /// Reports a refusal as the Session's error, worded as its Rejection, and records it as the open

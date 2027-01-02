@@ -13,7 +13,6 @@ use super::{LoopEnv, send_error};
 use crate::config_owner::ConfigOwner;
 use miso_core::config::{ConfigState, ModelId, ProviderId, SavedDefaults};
 use miso_core::credentials::{CredentialStatus, Readiness};
-use miso_core::identity::Same;
 use miso_core::protocol::AgentError;
 use miso_core::provider::trait_def::Provider;
 use miso_core::providers::{Providers, SharedProviders};
@@ -192,9 +191,13 @@ impl<P: Provider + Send + Sync + 'static> ReviewResolver for AutoApproval<P> {
     }
 }
 
+/// What the last review synchronization saw: the Session's turns revision, and whether no call
+/// was open.
+pub(super) type Reviewed = (u64, bool);
+
 /// Top-of-loop review synchronization: runs `recheck` over all `gated_calls()`, starts automated
 /// reviews for remaining `Manual` calls when Auto Approval is enabled, and syncs active review
-/// tasks whenever the `Session` has changed since `last_review_session`.
+/// tasks whenever `reviewed` no longer holds: the turns or kind moved, or the call ended.
 pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
     live: &mut LiveSession,
     env: &LoopEnv,
@@ -202,16 +205,14 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
     call: &ProviderCall,
     auto_approval: Option<&AutoApproval<P>>,
     reviews: &mut Reviews,
-    last_review_session: &mut Option<Session>,
+    reviewed: &mut Option<Reviewed>,
 ) {
-    if last_review_session
-        .as_ref()
-        .is_some_and(|prev| prev.same(live.session()))
-    {
+    let idle = call.stage() == CallStage::Idle;
+    if *reviewed == Some((live.turns_revision(), idle)) {
         return;
     }
-    if call.stage() == CallStage::Idle {
-        if !live.session().gated_calls().is_empty()
+    if idle {
+        if !live.read_turns().gated_calls().is_empty()
             && let Some(applied) = prompt_decisions::recheck(live, env.rules.as_ref())
         {
             applied.settle(live, work);
@@ -221,9 +222,9 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
         }
     }
     if let Some(auto) = auto_approval {
-        reviews.sync_with_permissions(live.session(), env.rules.reader(), auto);
+        reviews.sync_with_permissions(live.read_turns(), env.rules.reader(), auto);
     }
-    *last_review_session = Some(live.session().clone());
+    *reviewed = Some((live.turns_revision(), idle));
 }
 
 /// Starts a review of each waiting `Manual` call.
@@ -430,7 +431,7 @@ pub(super) fn on_toggle_changed<P: Provider + Send + Sync + 'static>(
     live: &mut LiveSession,
     auto_approval: Option<&AutoApproval<P>>,
     reviews: &mut Reviews,
-    last_review_session: &mut Option<Session>,
+    reviewed: &mut Option<Reviewed>,
     rules: &LoopRules,
 ) {
     let Some(auto) = auto_approval else {
@@ -448,7 +449,7 @@ pub(super) fn on_toggle_changed<P: Provider + Send + Sync + 'static>(
         }
     }
     reviews.sync_with_permissions(live.session(), rules.reader(), auto);
-    *last_review_session = Some(live.session().clone());
+    *reviewed = Some((live.turns_revision(), true));
 }
 
 fn reviewing_call_ids(session: &Session) -> Vec<ItemId> {

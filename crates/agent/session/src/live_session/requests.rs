@@ -115,14 +115,15 @@ impl LiveSession {
         let mut draft = self.draft();
         draft.apply_certain_decider(Session::record_stop);
         let (after, events, deltas) = draft.into_parts();
-        let before = std::mem::replace(&mut self.session, after);
+        self.check_writable(&events)?;
+        let before = self.history.replace(after);
         // A log this opens starts from the Session as it was before the held events.
         let held = self
             .open_request
             .as_ref()
             .and_then(|open| open.before.clone());
         let written = self.write(held.as_ref().unwrap_or(&before), None, events, deltas);
-        self.sync_feed_if_changed(&before);
+        self.moved_from(&before);
         written.map(drop)
     }
 

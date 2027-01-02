@@ -9,8 +9,9 @@ mod startup;
 pub use live_session::attach::{Attachment, FeedHandle, Lagged, Start};
 pub use live_session::child_feeds::{ChildFeeds, ChildSession};
 pub use live_session::{
-    FlushHandle, LiveSession, LiveSessionError, OpenSubagents, SharedReplies, StartupSession,
-    StartupSessionMode, StartupTarget, SuspendedRequest, resolve_stored_model,
+    FlushHandle, HistoryLoad, HistoryRead, LiveSession, LiveSessionError, OpenSubagents,
+    SharedReplies, StartupSession, StartupSessionMode, StartupTarget, SuspendedRequest,
+    resolve_stored_model,
 };
 pub use plan_file::{PlanEditError, PlanFile};
 pub use session_store::log::{LogError, SAVE_GRACE, read_log, stop_saving};

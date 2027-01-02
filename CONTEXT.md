@@ -93,7 +93,7 @@ The single writable instance of a Session during a run, held by the Agent loop t
 _Avoid_: Session runtime, session service.
 
 **Session Cache**:
-The turns of a Session held in memory while they are in use, and read again from their source when needed.
+The turns of a Session held in memory while they are in use, and read again from their source when needed. A Live Session of an idle Agent loop is no exception; a Client that is only attached does not use them.
 _Avoid_: History cache, turn cache.
 
 **Client Environment**:

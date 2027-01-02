@@ -145,3 +145,28 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** #230, #233, #236, #238 and #239 were marked ready and merged into `main` with merge commits, in order, each with green CI. PR 6 therefore has `main` as its base. PRs 6 and 7 stay drafts.
 - **Source:** The user, before T22.
+
+## T22: answers about the turns are kept, not a second state type
+
+- **Answer:** `LiveSession` keeps the few answers an idle pass needs from the turns, until the turns or the Session's kind change. Live-only changes still go through a draft, which shares the turns without reading them. The plan asked for a separate resident state.
+- **Why:** An idle pass then reads no turns with no new type. T23 decides what stays when the turns go.
+- **Also covered:** the ACP Main's own loop, which the plan predates.
+
+## T23: what a dropped history keeps, and what a load checks
+
+- **Kept:** the Session's state without turns, the log's last line number and the turns' IDs. A Session that waits on the user also keeps its open Assistant Turn.
+- **A load checks** that the log ends at the same line and replays to the same turn IDs and the same logged state. It never writes. Turn contents are compared only in debug builds, at unload.
+- **The Session Cache is not used here:** with the whole history as one unit there is nothing for it to choose.
+- **`session()` stays for the loop's existing callers** and panics while unloaded. T24 keeps those callers from running then.
+
+## T24: a loop sleeps in a stage of its own
+
+- **Answer:** After 60 seconds without access a loop drops its history and runs only `agent_loop/asleep.rs`, until a load has succeeded. What needs the turns is held in order. The ACP Main has the same stage.
+- **Access:** a request, a delivered message, a read of the loop's own turns, and any write. An attached Client, another root's config save, and a read of a Subagent are not. Attaching reads the root, so it loads.
+- **The Feed's Session stays, without its turns.** The plan deletes it, but the root and the Server read a Subagent's state from it. While unloaded it holds only an open Assistant Turn.
+- **Cancel:** one that stops nothing is answered during a load. One that must write waits for it.
+
+## T25: the saving is measured on the live heap
+
+- **Answer:** The ADR's number is 0029. For a Session the size of the reported one, the Daemon's live heap falls from 6.9 MiB at open to 1.4 MiB once idle. Resident memory does not fall, because the allocator keeps freed pages. The plan's acceptance is taken as met on the live heap.
+- **The open figure is small** because finished Subagents, most of the 115 MiB of logs, already leave memory since T8 and T12.

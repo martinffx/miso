@@ -613,7 +613,9 @@ mod tests {
                 match command {
                     Command::Read { session_id, reply } => {
                         let read = match children.get(session_id) {
-                            Some(feed) => Ok(Read::Followed(Followed::new(feed.follow()))),
+                            Some(feed) => Ok(Read::Followed(Followed::new(
+                                feed.follow().expect("the fake children are whole"),
+                            ))),
                             None => store
                                 .read_child_with_seq(root, session_id)
                                 .map(|(seq, stored)| Read::Stored {

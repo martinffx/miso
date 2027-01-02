@@ -332,6 +332,8 @@ mod mcp_follow_tests;
 #[cfg(test)]
 mod mcp_hold_tests;
 #[cfg(test)]
+mod mcp_idle_tests;
+#[cfg(test)]
 mod mcp_repo_tests;
 #[cfg(test)]
 mod mcp_tests;

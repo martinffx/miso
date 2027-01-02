@@ -22,7 +22,7 @@ pub(super) fn switch_wait<'a>(
     call: &ProviderCall,
     held_reloads: &'a mut VecDeque<Box<crate::reload::RootReload>>,
 ) -> Option<SwitchWait<'a>> {
-    (stage == CallStage::Idle && TurnActivity::of(live.session(), work, call) == TurnActivity::Idle)
+    (stage == CallStage::Idle && TurnActivity::of(live, work, call) == TurnActivity::Idle)
         .then(|| SwitchWait::new(commands, role.root_subagents_mut(), skills, held_reloads))
 }
 
@@ -317,7 +317,7 @@ async fn cancel(
     call: &mut ProviderCall,
     stage: CallStage,
 ) -> Result<(), AgentError> {
-    if work.stops_something(live.session(), stage) {
+    if work.stops_something(live, stage) {
         log_stop(live).await;
     }
     end_work(live, work, call, stage).await
@@ -333,7 +333,7 @@ pub(super) async fn exit_plan(
     stage: CallStage,
 ) -> Result<(), AgentError> {
     // An earlier stop is not this one's to lift.
-    if live.session().continuation().holds() || !work.stops_something(live.session(), stage) {
+    if live.session().continuation().holds() || !work.stops_something(live, stage) {
         return end_work(live, work, call, stage).await;
     }
     log_stop(live).await;

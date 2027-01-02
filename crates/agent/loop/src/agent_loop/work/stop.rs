@@ -83,12 +83,12 @@ impl Work {
     /// stream is starting, or one the loop holds. Subagents are not counted.
     pub(in crate::agent_loop) fn stops_something(
         &self,
-        session: &Session,
+        live: &LiveSession,
         stage: CallStage,
     ) -> bool {
-        session.has_own_work_to_stop()
+        live.session().has_own_work_to_stop()
             || matches!(stage, CallStage::Starting { .. })
-            || self.has_something_to_send(session)
+            || self.has_something_to_send(live)
     }
 
     // --- stopping ---
@@ -175,8 +175,7 @@ impl Work {
             // message has loaded: stopped like one whose stream is starting.
             StopPoint::Cancel(CallStage::Idle)
                 if !live.session().has_active_assistant_turn()
-                    && (self.has_something_to_send(live.session())
-                        || self.holds_for_a_load(live.session())) =>
+                    && (self.has_something_to_send(live) || self.holds_for_a_load(live)) =>
             {
                 self.restore_unsent_messages(live)?;
                 self.drain_for(live, cause).await?;
