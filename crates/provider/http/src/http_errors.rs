@@ -94,10 +94,19 @@ fn refusal(status: StatusCode, headers: &HeaderMap, now: DateTime<Utc>) -> Optio
         503 | 529 => PauseReason::Overloaded,
         _ => return None,
     };
-    let retry_after = headers
-        .get(RETRY_AFTER)
+    if headers
+        .get("x-should-retry")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| parse_retry_after(value, now));
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
+    {
+        return None;
+    }
+    let retry_after = headers
+        .get("retry-after-ms")
+        .and_then(|value| value.to_str().ok())
+        .and_then(delay_count)
+        .map(Duration::from_millis)
+        .or_else(|| parse_retry_after(headers.get(RETRY_AFTER)?.to_str().ok()?, now));
 
     Some(Refusal {
         reason,
@@ -105,15 +114,20 @@ fn refusal(status: StatusCode, headers: &HeaderMap, now: DateTime<Utc>) -> Optio
     })
 }
 
+/// Too many digits for a u64 is still a very long wait.
+fn delay_count(value: &str) -> Option<u64> {
+    let value = value.trim();
+    (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| value.parse().unwrap_or(u64::MAX))
+}
+
 /// Seconds or an HTTP date. A past date is zero.
 fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<Duration> {
-    let value = value.trim();
-    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        // Too many digits for a u64 is still a very long wait.
-        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    if let Some(seconds) = delay_count(value) {
+        return Some(Duration::from_secs(seconds));
     }
 
-    let date = DateTime::parse_from_rfc2822(value).ok()?;
+    let date = DateTime::parse_from_rfc2822(value.trim()).ok()?;
     Some(date.signed_duration_since(now).to_std().unwrap_or_default())
 }
 
@@ -260,6 +274,14 @@ mod tests {
         if let Some(value) = retry_after {
             headers.insert("retry-after", value.parse().unwrap());
         }
+        failure_with_headers(status, &headers, body)
+    }
+
+    fn failure_with_headers(
+        status: u16,
+        headers: &HeaderMap,
+        body: &str,
+    ) -> (String, Option<Refusal>) {
         let status = StatusCode::from_u16(status).unwrap();
         let err = non_success_error(
             "Example",
@@ -267,7 +289,7 @@ mod tests {
             "Responses",
             None,
             status,
-            &headers,
+            headers,
             body,
         );
         match err {
@@ -275,6 +297,37 @@ mod tests {
                 message, refusal, ..
             } => (message, refusal),
             other => panic!("expected an API error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_provider_can_forbid_a_retry_even_with_a_delay() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-should-retry", " False ".parse().unwrap());
+        headers.insert("retry-after", "7".parse().unwrap());
+        for status in [429, 503, 529] {
+            assert_eq!(failure_with_headers(status, &headers, "").1, None);
+        }
+    }
+
+    #[test]
+    fn valid_milliseconds_take_precedence_over_retry_after() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "7".parse().unwrap());
+        for (value, expected) in [
+            ("1250", 1250),
+            ("0", 0),
+            ("-1", 7000),
+            ("soon", 7000),
+            ("99999999999999999999999", u64::MAX),
+        ] {
+            headers.insert("retry-after-ms", value.parse().unwrap());
+            let refusal = failure_with_headers(429, &headers, "").1.unwrap();
+            assert_eq!(
+                refusal.retry_after,
+                Some(Duration::from_millis(expected)),
+                "{value}"
+            );
         }
     }
 

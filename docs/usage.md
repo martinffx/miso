@@ -1893,9 +1893,15 @@ yours does not include the one you picked, the error says so: pick another, such
 
 When a provider refuses a call with HTTP 429 (rate limit), 503 or 529
 (overloaded), Miso waits and sends it again until it is accepted or you stop it.
-It waits as long as `retry-after` asks, and at least 1s, doubling to 60s while
-refusals go on, plus a little random time. Every agent using that model shares
-the wait. A request to wait more than 5 minutes fails the call. So does a 429
+Every agent using that model shares a pause that starts at 1s and doubles to
+60s on repeated refusals. Miso extends the pause if the provider asks for
+longer. A valid `retry-after-ms` in whole milliseconds takes priority over
+`retry-after` in seconds or as an HTTP date.
+
+Each waiting call adds its own random delay from zero to half the pause or
+5s, whichever is greater. For a 34s pause, calls retry after 34–51s.
+An `x-should-retry: false` header or a request to wait more than 5 minutes
+fails the call. So does a 429
 for a used-up quota, a spend limit or inactive billing, with the provider's own
 message. Some refusals never clear, such as a request larger than your whole
 token limit, but look the same to Miso: it keeps waiting until you stop it.

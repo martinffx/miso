@@ -190,7 +190,7 @@ impl Pauses {
                 };
             }
         };
-        let until = end + (self.jitter)((length / 4).max(Duration::from_secs(1)));
+        let until = end + (self.jitter)((length / 2).max(Duration::from_secs(5)));
         // Whole seconds, so a countdown reads the same from a clock cut to whole seconds. A wait
         // is minutes at most, so neither step overflows.
         let retry_at = (self.wall)() + (until - now);
